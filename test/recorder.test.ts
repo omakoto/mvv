@@ -452,6 +452,9 @@ describe('Recorder', () => {
 
         rec.setEvents([
             cc(0, 64, 127),                   // cleared by CC#121 below
+            new MidiEvent(10, [0xE0, 0, 20]),  // Pitch Bend, also cleared by CC#121
+            new MidiEvent(20, [0xD0, 40]),     // Channel Pressure, also cleared by CC#121
+            new MidiEvent(30, [0xB1, 64, 127]), // CC#64 on ch 1 -> kept (CC#121 is ch 0 only)
             new MidiEvent(50, [0xA0, 60, 80]), // Poly Key Pressure -> excluded
             cc(100, 121, 0),                  // Reset All Controllers on ch 0
             cc(150, 66, 90),                  // kept after CC#121
@@ -460,7 +463,8 @@ describe('Recorder', () => {
         ]);
 
         rec.adjustPlaybackPosition(500);
-        expect(replayed.map(e => [e.status, e.data1, e.data2])).toEqual([
+        expect(replayed.map(e => [e.data0, e.data1, e.data2])).toEqual([
+            [0xB1, 64, 127],
             [0xB0, 121, 0],
             [0xB0, 66, 90],
             [0xE0, 0, 70],
@@ -493,10 +497,10 @@ describe('Recorder', () => {
         ]);
         expect(rec.getEvents().map(e => e.timestamp)).toEqual([400, 500, 800]);
 
-        // buildSmf() preserves leading silence/delay before the first event
+        // buildSmf() keeps the spacing between events. (SmfReader trims the leading
+        // silence before the first note on load, so the first note comes back at 0.)
         const parsed = new SmfReader(rec.buildSmf().getBytes()).getEvents()
             .filter(e => e.isNoteOn || e.isNoteOff);
-        expect(parsed[0]!.timestamp).toBe(400);
-        expect(parsed[2]!.timestamp).toBe(800);
+        expect(parsed.map(e => e.timestamp)).toEqual([0, 100, 400]);
     });
 });

@@ -70,6 +70,11 @@ function getCurrentTime(nowUtc: Date = new Date()): string {
     return ret.replace("Z", "").replace(/[:T]/g, "-").replace(/\..*$/, "");
 }
 
+/** Whether any modal <dialog> is currently open. */
+export function isAnyDialogOpen(): boolean {
+    return typeof document !== 'undefined' && document.querySelector('dialog[open]') !== null;
+}
+
 export function setDebug(enabled: boolean): void {
     DEBUG = enabled;
 }

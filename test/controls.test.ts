@@ -249,12 +249,12 @@ describe('Controls', () => {
         $('#position').trigger('dragstart', { position: { left: 0 } });
         $('#position').trigger('drag', { position: { left: 40 } }); // allowed
         nowMs = 1010;
-        $('#position').trigger('drag', { position: { left: 80 } }); // throttled (<33ms)
+        $('#position').trigger('drag', { position: { left: 80 } }); // throttled (<100ms)
         expect(coordinator.moveToPercent).toHaveBeenCalledTimes(1);
         expect(coordinator.moveToPercent).toHaveBeenCalledWith(0.2);
 
-        nowMs = 1050;
-        $('#position').trigger('drag', { position: { left: 120 } }); // allowed (>=33ms)
+        nowMs = 1100;
+        $('#position').trigger('drag', { position: { left: 120 } }); // allowed (>=100ms)
         expect(coordinator.moveToPercent).toHaveBeenCalledTimes(2);
         expect(coordinator.moveToPercent).toHaveBeenLastCalledWith(0.6);
     });

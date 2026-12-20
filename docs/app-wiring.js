@@ -4,6 +4,7 @@
  * and top-level browser DOM/window event wiring.
  */
 'use strict';
+import { getCurrentScale } from './config.js';
 import { MidiEvent, loadMidi } from './smf.js';
 import { debug, info } from './util.js';
 export function setupMidiAccess(midiAccess, coordinator, selector) {
@@ -133,8 +134,19 @@ export function bindDomEvents(options) {
             }
         }
     });
+    // Resizing reallocates every canvas, so wait until the window stops changing size.
+    // Browser zoom and moving to another monitor also fire 'resize' and may change
+    // devicePixelRatio, which is why the scale is re-read here.
+    const RESIZE_DEBOUNCE_MS = 150;
+    let resizeTimer = null;
     $(window).on('resize', () => {
-        coordinator.onResize?.();
+        if (resizeTimer !== null) {
+            clearTimeout(resizeTimer);
+        }
+        resizeTimer = setTimeout(() => {
+            resizeTimer = null;
+            coordinator.onResize?.(getCurrentScale(runtimeConfig, window.devicePixelRatio));
+        }, RESIZE_DEBOUNCE_MS);
     });
     $(window).on('beforeunload', (ev) => {
         if (!recorder.isDirty) {

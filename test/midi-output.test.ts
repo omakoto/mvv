@@ -45,13 +45,10 @@ describe('MidiOutputManager', () => {
         expect(manager.anyDeviceSelected).toBe(true);
         expect(manager.getMidiOut()).toBe(device);
         expect(device.clear).toHaveBeenCalledTimes(1);
-        // 16 channels * 5 messages (CC#123, CC#121, CC#64, CC#66, Pitch Bend center) = 80 messages
-        expect(device.send).toHaveBeenCalledTimes(80);
+        // 16 channels * 2 messages (CC#123, CC#121) = 32 messages
+        expect(device.send).toHaveBeenCalledTimes(32);
         expect(device.send).toHaveBeenCalledWith([176, 123, 0], 0);
-        expect(device.send).toHaveBeenCalledWith([176 + 15, 121, 0], 0);
-        expect(device.send).toHaveBeenCalledWith([176, 64, 0], 0);
-        expect(device.send).toHaveBeenCalledWith([176 + 15, 66, 0], 0);
-        expect(device.send).toHaveBeenLastCalledWith([0xE0 + 15, 0, 64], 0);
+        expect(device.send).toHaveBeenLastCalledWith([176 + 15, 121, 0], 0);
         expect(device.send).not.toHaveBeenCalledWith([255], expect.anything());
 
         device.send.mockClear();
@@ -64,7 +61,7 @@ describe('MidiOutputManager', () => {
         const manager = new MidiOutputManager();
         const device = createMockOutput('Chrome MIDI Out', false);
         expect(() => manager.setMidiOut(device)).not.toThrow();
-        expect(device.send).toHaveBeenCalledTimes(80);
+        expect(device.send).toHaveBeenCalledTimes(32);
     });
 
     it('catches disconnected-port send() and clear() exceptions safely (H3.3)', () => {
@@ -150,7 +147,7 @@ describe('MidiOutputDeviceSelector', () => {
         const piano = createMockOutput('Yamaha P-125');
         (piano as any).state = 'connected';
         selector.setDevices([piano]);
-        expect(piano.send).toHaveBeenCalledTimes(80);
+        expect(piano.send).toHaveBeenCalledTimes(32);
 
         // Refreshing with same connected device does not re-send MIDI reset
         piano.send.mockClear();

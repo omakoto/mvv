@@ -7,7 +7,7 @@
 
 'use strict';
 
-import { readRuntimeConfig } from './config.js';
+import { LOW_PERF_MAX_FPS, MAX_FPS, readRuntimeConfig } from './config.js';
 import { MidiRenderingStatus } from './midi-status.js';
 import { MidiOutputManager, MidiOutputDeviceSelector } from './midi-output.js';
 import { Metronome } from './metronome.js';
@@ -51,6 +51,7 @@ export const coordinator = new Coordinator({
     recorder,
     audioProcessor,
     scale: runtimeConfig.scale,
+    maxFps: runtimeConfig.lowPerfMode ? LOW_PERF_MAX_FPS : MAX_FPS,
 });
 
 // Wire cross-component callbacks now that all instances exist.

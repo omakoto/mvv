@@ -427,6 +427,32 @@ describe('Coordinator', () => {
         expect(reqSpy).toHaveBeenCalledTimes(callsAfterClose + 1);
     });
 
+    it('caps the frame rate without dropping vsyncs at the cap rate', () => {
+        const drawSpy = vi.spyOn(renderer, 'onDraw');
+        vi.spyOn(renderer, 'needsAnimation').mockReturnValue(true);
+        coordinator.startAnimationLoop();
+
+        // 120 Hz display at the default 120 FPS cap: every vsync is drawn, even with jitter.
+        nowMs = 1000;
+        rafCallbacks[0]!(nowMs);
+        nowMs += 8.0;
+        rafCallbacks[1]!(nowMs);
+        nowMs += 8.6;
+        rafCallbacks[2]!(nowMs);
+        expect(drawSpy).toHaveBeenCalledTimes(3);
+
+        // 240 Hz display: a vsync 4.2ms after the last draw is skipped, the next one is drawn.
+        nowMs += 4.2;
+        rafCallbacks[3]!(nowMs);
+        expect(drawSpy).toHaveBeenCalledTimes(3);
+        nowMs += 4.2;
+        rafCallbacks[4]!(nowMs);
+        expect(drawSpy).toHaveBeenCalledTimes(4);
+        // The skipped frame still re-requests the next one.
+        expect(rafCallbacks).toHaveLength(6);
+        coordinator.stopAnimationLoop();
+    });
+
     it('defers initial frame via requestAnimationFrame and resets FPS counters across stop/start (M1.2, M1.3, R6)', () => {
         const drawSpy = vi.spyOn(renderer, 'onDraw');
         coordinator.startAnimationLoop();
@@ -462,12 +488,14 @@ describe('Coordinator', () => {
         expect(rafCallbacks).toHaveLength(1);
 
         // First deferred RAF frame runs with forceRequest=true and queues the second frame
-        rafCallbacks[0]!(1050);
+        nowMs = 1050;
+        rafCallbacks[0]!(nowMs);
         expect(coordinator.isAnimating).toBe(true);
         expect(rafCallbacks).toHaveLength(2);
 
         // Second RAF frame sees needsAnimation === false -> stops loop
-        rafCallbacks[1]!(1066);
+        nowMs = 1066;
+        rafCallbacks[1]!(nowMs);
         expect(coordinator.isAnimating).toBe(false);
 
         // Key repeat is ignored for non-repeating shortcuts like Digit2
@@ -496,6 +524,18 @@ describe('Coordinator', () => {
         coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'KeyX', cancelable: true }));
         expect(confirmBoxMock.show).toHaveBeenCalledWith('Trim recording before current position?', expect.any(Function));
         expect(recorder.getEvents()).toHaveLength(0);
+    });
+
+    it('warns that trimming past the last event deletes the whole recording', () => {
+        recorder.setEvents([new MidiEvent(0, [0x90, 60, 100]), new MidiEvent(500, [0x80, 60, 0])]);
+        // Playback continues for a few seconds after the last event; simulate pausing there.
+        vi.spyOn(recorder, 'currentPlaybackTimestamp', 'get').mockReturnValue(2000);
+        vi.spyOn(recorder, 'isBeginning', 'get').mockReturnValue(false);
+        confirmBoxMock.show.mockImplementation(() => {});
+        confirmBoxMock.show.mockClear();
+        coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'KeyX', cancelable: true }));
+        expect(confirmBoxMock.show).toHaveBeenCalledWith(
+            'The current position is past the last event. Delete the whole recording?', expect.any(Function));
     });
 
     it('opens metronome dialog when stopped and saves options + starts metronome on OK', () => {

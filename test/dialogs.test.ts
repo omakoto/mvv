@@ -25,8 +25,14 @@ describe('dialogs', () => {
             insideEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
             expect(box.isOpen).toBe(true);
 
-            // Clicking directly on the <dialog> backdrop closes it
+            // A drag that starts inside and ends on the backdrop does not close
             const dialogEl = document.getElementById('confirm_box')!;
+            insideEl.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+            dialogEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            expect(box.isOpen).toBe(true);
+
+            // Pressing and releasing on the <dialog> backdrop closes it
+            dialogEl.dispatchEvent(new Event('pointerdown', { bubbles: true }));
             dialogEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
             expect(box.isOpen).toBe(false);
             expect(DialogBase.isAnyOpen()).toBe(false);

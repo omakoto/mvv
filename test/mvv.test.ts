@@ -150,7 +150,7 @@ describe('app-wiring', () => {
             bindDomEvents({
                 coordinator,
                 recorder,
-                runtimeConfig: { lowPerfMode: true, scale: 1, playbackResolutionMs: 16.6 },
+                runtimeConfig: { lowPerfMode: true, scale: 1, scaleFromUrl: false, playbackResolutionMs: 16.6 },
                 openUrl,
             });
 
@@ -180,9 +180,13 @@ describe('app-wiring', () => {
             $(window).trigger($.Event('pageshow', { originalEvent: { persisted: true } }));
             expect(coordinator.reopen).toHaveBeenCalledTimes(1);
 
-            // resize calls coordinator.onResize()
+            // resize events are debounced into one coordinator.onResize() with the current scale
             $(window).trigger('resize');
+            $(window).trigger('resize');
+            expect(coordinator.onResize).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(150);
             expect(coordinator.onResize).toHaveBeenCalledTimes(1);
+            expect(coordinator.onResize).toHaveBeenCalledWith(expect.any(Number));
 
             // #open_file change clears input.value so re-selecting the same file works (M5.1)
             const fileInput = document.getElementById('open_file') as HTMLInputElement;

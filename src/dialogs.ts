@@ -7,7 +7,7 @@
 'use strict';
 
 import { MetronomeOptions } from './metronome.js';
-import { info, getCurrentTime } from './util.js';
+import { info, getCurrentTime, isAnyDialogOpen } from './util.js';
 
 function refocusBody(): void {
     setTimeout(() => $('body').trigger('focus'), 0);
@@ -18,7 +18,7 @@ export class DialogBase {
     protected _dialogEl: HTMLDialogElement | null;
 
     static isAnyOpen(): boolean {
-        return typeof document !== 'undefined' && document.querySelector('dialog[open]') !== null;
+        return isAnyDialogOpen();
     }
 
     constructor(id: string) {
@@ -29,11 +29,18 @@ export class DialogBase {
             this._dialogEl.addEventListener('close', () => {
                 this._onClosed();
             });
-            // Clicking directly on the <dialog> backdrop (outside .dialog_container) closes it.
+            // Clicking the backdrop (outside .dialog_container) closes the dialog. The press must
+            // also start on the backdrop: a drag that starts inside (e.g. selecting the filename
+            // text) and ends outside fires 'click' on the <dialog> itself too.
+            let pressStartedOnBackdrop = false;
+            this._dialogEl.addEventListener('pointerdown', (ev) => {
+                pressStartedOnBackdrop = ev.target === this._dialogEl;
+            });
             this._dialogEl.addEventListener('click', (ev) => {
-                if (ev.target === this._dialogEl) {
+                if (ev.target === this._dialogEl && pressStartedOnBackdrop) {
                     this._closeDialog();
                 }
+                pressStartedOnBackdrop = false;
             });
         }
     }

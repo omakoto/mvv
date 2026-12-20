@@ -201,6 +201,40 @@ export class MidiEvent {
     }
 }
 export const TICKS_PER_SECOND = 1000;
+/**
+ * Collects the effective non-note controller state (Control Change, Channel Pressure and
+ * Pitch Bend) from the events before endTimestamp. The result holds the latest event for
+ * each parameter, ordered by when that parameter was last updated, so replaying it in order
+ * reproduces the state at endTimestamp.
+ */
+export function collectControllerState(events, endTimestamp) {
+    const latest = new Map();
+    for (const ev of events) {
+        if (ev.timestamp >= endTimestamp) {
+            break;
+        }
+        // Note On/Off, Poly Key Pressure (0xAn), Program Change (0xCn) and System (0xFn)
+        // messages don't describe a persistent controller state.
+        if (ev.status !== 0xB0 && ev.status !== 0xD0 && ev.status !== 0xE0) {
+            continue;
+        }
+        // CC#121 (Reset All Controllers) resets the channel's CCs, Channel Pressure and Pitch Bend,
+        // so the earlier values on that channel no longer matter.
+        if (ev.isCC && ev.data1 === 121) {
+            for (const existingKey of Array.from(latest.keys())) {
+                const existingStatus = existingKey >> 8;
+                if ((existingStatus & 0x0f) === ev.channel) {
+                    latest.delete(existingKey);
+                }
+            }
+        }
+        const key = (ev.data0 << 8) | (ev.isCC ? ev.data1 : 0);
+        // Delete before set so the Map iteration order follows the latest update.
+        latest.delete(key);
+        latest.set(key, ev);
+    }
+    return Array.from(latest.values());
+}
 export class BytesWriter {
     #cap;
     #size = 0;
@@ -434,18 +468,22 @@ export class SmfReader {
     }
     #cleanEvents() {
         this.#events.sort((a, b) => a.timestamp - b.timestamp);
-        if (this.#events.length === 0) {
+        // Remove the leading silence so playback starts at the first note.
+        const firstNoteOn = this.#events.find(ev => ev.isNoteOn);
+        if (!firstNoteOn || firstNoteOn.timestamp <= 0) {
             return;
         }
-        // Remove leading silence before the earliest event while preserving relative
-        // timing of any pre-note controller automation (pedal, expression, pitch bend).
-        const firstTimestamp = this.#events[0].timestamp;
-        if (firstTimestamp <= 0) {
-            return;
+        const shiftTime = firstNoteOn.timestamp;
+        // Events before the first note (pedals, expression, pitch bend, setup CCs) can't keep
+        // their own timing, so replace them with the controller state they produce, at t=0.
+        const firstNoteIndex = this.#events.indexOf(firstNoteOn);
+        const initialState = collectControllerState(this.#events.slice(0, firstNoteIndex), Infinity)
+            .map(ev => ev.withTimestamp(0));
+        const rest = this.#events.slice(firstNoteIndex);
+        for (const ev of rest) {
+            ev.shiftTime(-shiftTime);
         }
-        for (const ev of this.#events) {
-            ev.shiftTime(-firstTimestamp);
-        }
+        this.#events = [...initialState, ...rest];
     }
     #load() {
         if (this.#loaded) {
@@ -494,15 +532,18 @@ export class SmfReader {
             if (trackEnd > rd.getLength()) {
                 throw new Error(`Track #${track + 1} length (${trackLen}) exceeds file size`);
             }
+            // The SMF spec says Meta, SysEx and System Common events cancel running status,
+            // but some sequencers still rely on it carrying over them. A spec-conforming file
+            // never has a data byte without a status byte at that point, so keeping the last
+            // channel status lets those files load without misreading valid ones.
             let lastStatus = 0;
             let tick = 0;
             while (rd.getPos() < trackEnd) {
                 const delta = rd.readVar();
                 let status = rd.readU8();
                 tick += delta;
-                // META message (clears running status per SMF 1.0 spec)
+                // META message
                 if (status === 0xFF) {
-                    lastStatus = 0;
                     const metaType = rd.readU8();
                     const len = rd.readVar();
                     if (metaType === 0x2F) {
@@ -522,17 +563,15 @@ export class SmfReader {
                     rd.skip(len);
                     continue;
                 }
-                // SysEx message (clears running status per SMF 1.0 spec)
+                // SysEx message
                 if (status === 0xF0 || status === 0xF7) {
-                    lastStatus = 0;
                     const len = rd.readVar();
                     rd.skip(len);
                     continue;
                 }
-                // System Common (0xF1..0xF6) clears running status; System Real-Time (0xF8..0xFE) preserves it.
+                // System Common (0xF1..0xF6) and System Real-Time (0xF8..0xFE) messages
                 if (status >= 0xF0) {
                     if (status < 0xF8) {
-                        lastStatus = 0;
                         if (status === 0xF1 || status === 0xF3) {
                             rd.skip(1);
                         }

@@ -319,13 +319,16 @@ export class Metronome {
                 this.#onBeatLine?.(scheduledLineType);
             }, time);
         }
-        // Schedule the next beat tick, skipping past-due ticks after background-tab throttling.
+        // Schedule the next beat tick.
         bpmm.advance();
         this.#nextTime += bpmm.intervalSec;
+        // A background tab can delay this callback past several ticks. Skip the past-due ticks
+        // silently instead of playing them in a burst, but still advance the beat position
+        // (and bar count for auto-tempo) for each of them so the accents stay on the beat.
         const transportSec = typeof tone.Transport.seconds === 'number' ? tone.Transport.seconds : 0;
-        if (bpmm.intervalSec > 0 && this.#nextTime < transportSec) {
-            const missed = Math.floor((transportSec - this.#nextTime) / bpmm.intervalSec) + 1;
-            this.#nextTime += missed * bpmm.intervalSec;
+        while (bpmm.intervalSec > 0 && this.#nextTime < transportSec) {
+            bpmm.advance();
+            this.#nextTime += bpmm.intervalSec;
         }
         tone.Transport.scheduleOnce((nextTime) => this.#beat(nextTime, session), this.#nextTime);
     }

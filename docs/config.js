@@ -4,8 +4,20 @@
  * and speed/scaling calculation helpers.
  */
 'use strict';
-export const MAX_FPS = 100;
-export const FPS_TO_MILLIS = Math.floor(1000 / MAX_FPS);
+export const MAX_FPS = 120;
+export const LOW_PERF_MAX_FPS = 60;
+/**
+ * Minimum time between drawn frames for a frame-rate cap.
+ *
+ * requestAnimationFrame timestamps jitter by a millisecond or so, so a strict
+ * "1000 / maxFps" threshold would randomly skip frames on a display whose refresh rate
+ * equals the cap (e.g. drop to 60 FPS on a 120 Hz display). The 0.8 factor lets every
+ * vsync through on displays at or slightly above the cap, while faster displays
+ * (e.g. 240 Hz) still draw only every other vsync.
+ */
+export function getMinFrameIntervalMs(maxFps) {
+    return (1000 / maxFps) * 0.8;
+}
 export const NOTES_COUNT = 128;
 export const NOTE_NAME_FRAME_THRESHOLD = 120;
 export const NOTE_NAME_FORCE_DRAW_AGE_THRESHOLD = 20;
@@ -21,6 +33,18 @@ export const SHORTEST_NOTE_LENGTH = 1;
 export const ROLL_SCROLL_SPEED_COUNT = 4;
 export const PLAY_SPEEDS = [0.125, 0.25, 0.5, 1, 2, 4, 8];
 export const DEFAULT_PLAY_SPEED_INDEX = 3;
+/** Converts a devicePixelRatio (or ?scale= value) to a safe rendering scale. */
+export function clampScale(value) {
+    const safe = Number.isFinite(value) && value > 0 ? value : 1;
+    return Math.min(4, Math.max(0.25, safe));
+}
+/**
+ * Returns the rendering scale to use now: the ?scale= value if given, otherwise the current
+ * devicePixelRatio, which changes with browser zoom or when moving to another monitor.
+ */
+export function getCurrentScale(config, devicePixelRatio) {
+    return config.scaleFromUrl ? config.scale : clampScale(devicePixelRatio);
+}
 export function int(v) {
     return Math.floor(v);
 }
@@ -32,18 +56,17 @@ export function readRuntimeConfig(search, devicePixelRatio) {
     const lpRaw = params.get("lp");
     const lpParsed = lpRaw !== null ? parseInt(lpRaw, 10) : NaN;
     const lowPerfMode = lpRaw !== null && (lpRaw.toLowerCase() === "true" || (!Number.isNaN(lpParsed) && lpParsed !== 0));
-    const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
     const scaleRaw = params.get("scale");
     const scaleArg = scaleRaw !== null ? parseFloat(scaleRaw) : NaN;
-    const rawScale = Number.isFinite(scaleArg) && scaleArg > 0 ? scaleArg : safeDpr;
-    const scale = Math.min(4, Math.max(0.25, rawScale));
+    const scaleFromUrl = Number.isFinite(scaleArg) && scaleArg > 0;
+    const scale = clampScale(scaleFromUrl ? scaleArg : devicePixelRatio);
     const presRaw = params.get("pres");
     const playbackResolutionArg = presRaw !== null ? parseInt(presRaw, 10) : NaN;
     const presHz = Number.isFinite(playbackResolutionArg) && playbackResolutionArg > 0
         ? Math.min(1000, Math.max(1, playbackResolutionArg))
         : (lowPerfMode ? 60 : 120);
     const playbackResolutionMs = 1000 / presHz;
-    return { lowPerfMode, scale, playbackResolutionMs };
+    return { lowPerfMode, scale, scaleFromUrl, playbackResolutionMs };
 }
 export function getScrollSpeedPx(index, scale) {
     const speeds = [Math.max(1, scaleValue(2, scale)), Math.max(1, scaleValue(4, scale)), 0.25, 1];

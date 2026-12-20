@@ -30,14 +30,15 @@ export class MidiOutputManager {
             if (this.#device.clear) {
                 this.#device.clear(); // Chrome doesn't support it yet.
             }
-            // Send per-channel non-destructive reset messages instead of 0xFF System Reset,
-            // which would cold-boot hardware synthesizers and wipe user patches/settings.
+            // Reset each channel with All Notes Off + Reset All Controllers. 0xFF System Reset
+            // is not used because it cold-boots hardware synthesizers and wipes user settings.
+            // Reset All Controllers also returns pitch bend, damper and sostenuto to their
+            // defaults (MIDI RP-015), so no per-controller messages are needed. Keeping the
+            // reset short matters because it is sent on every seek while scrubbing, and
+            // 5-pin DIN MIDI only carries about 3 KB/s.
             for (let i = 0; i <= 15; i++) {
                 this.#device.send([0xB0 + i, 123, 0], 0); // All notes off
                 this.#device.send([0xB0 + i, 121, 0], 0); // Reset all controllers
-                this.#device.send([0xB0 + i, 64, 0], 0); // Damper pedal off
-                this.#device.send([0xB0 + i, 66, 0], 0); // Sostenuto pedal off
-                this.#device.send([0xE0 + i, 0, 64], 0); // Pitch bend center (8192)
             }
         }
         catch (err) {

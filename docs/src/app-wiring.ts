@@ -6,7 +6,7 @@
 
 'use strict';
 
-import { RuntimeConfig } from './config.js';
+import { RuntimeConfig, getCurrentScale } from './config.js';
 import { MidiEvent, loadMidi } from './smf.js';
 import { debug, info } from './util.js';
 
@@ -21,7 +21,7 @@ export interface MidiWiringCoordinator {
     toggleHelpScreen(): void;
     close(): void;
     reopen?(): void;
-    onResize?(): void;
+    onResize?(scale?: number): void;
     isActive?(): boolean;
 }
 
@@ -199,8 +199,19 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
         }
     });
 
+    // Resizing reallocates every canvas, so wait until the window stops changing size.
+    // Browser zoom and moving to another monitor also fire 'resize' and may change
+    // devicePixelRatio, which is why the scale is re-read here.
+    const RESIZE_DEBOUNCE_MS = 150;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
     $(window).on('resize', () => {
-        coordinator.onResize?.();
+        if (resizeTimer !== null) {
+            clearTimeout(resizeTimer);
+        }
+        resizeTimer = setTimeout(() => {
+            resizeTimer = null;
+            coordinator.onResize?.(getCurrentScale(runtimeConfig, window.devicePixelRatio));
+        }, RESIZE_DEBOUNCE_MS);
     });
 
     $(window).on('beforeunload', (ev) => {

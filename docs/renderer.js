@@ -101,15 +101,20 @@ export class Renderer {
         }
         return typeof screen !== 'undefined' && screen.height > 0 ? screen.height : 768;
     }
-    #applyDimensions(viewportW, viewportH, preserveRoll) {
+    /**
+     * Sizes all canvases for the viewport. With preserveRoll, the existing roll image is kept:
+     * it is stretched horizontally to the new width (so notes stay over their keys), and
+     * vertically only by rollTimeRatio, because the roll's time axis depends on the scroll
+     * speed in pixels, which follows the scale rather than the window height.
+     */
+    #applyDimensions(viewportW, viewportH, preserveRoll, rollTimeRatio = 1) {
         const newW = Math.max(1, scaleValue(viewportW, this.#scale));
         const newH = Math.max(2, scaleValue(viewportH, this.#scale));
         const newBarH = Math.max(1, int(newH * BAR_RATIO));
         const newRollH = Math.max(1, newH - newBarH);
-        if (preserveRoll && newW === this.#W && newH === this.#H) {
+        if (preserveRoll && newW === this.#W && newH === this.#H && rollTimeRatio === 1) {
             return;
         }
-        // Preserve existing roll image when resizing the viewport.
         let snapshot = null;
         if (preserveRoll && this.#W > 0 && this.#ROLL_H > 0 && typeof document !== 'undefined') {
             snapshot = document.createElement('canvas');
@@ -144,17 +149,18 @@ export class Renderer {
         this.#roll.imageSmoothingEnabled = false;
         this.#roll2.imageSmoothingEnabled = false;
         if (snapshot) {
-            this.#roll.drawImage(snapshot, 0, 0, snapshot.width, snapshot.height, 0, 0, this.#W, this.#ROLL_H);
+            this.#roll.drawImage(snapshot, 0, 0, snapshot.width, snapshot.height, 0, 0, this.#W, snapshot.height * rollTimeRatio);
             this.#roll2.drawImage(this.#croll, 0, 0);
         }
     }
     resize(width, height, scale) {
+        const oldScale = this.#scale;
         if (scale !== undefined && Number.isFinite(scale) && scale > 0) {
             this.#scale = scale;
         }
         const targetW = width ?? this.#resolveViewportWidth();
         const targetH = height ?? this.#resolveViewportHeight();
-        this.#applyDimensions(targetW, targetH, true);
+        this.#applyDimensions(targetW, targetH, true, this.#scale / oldScale);
         this.#needsAnimation = true;
     }
     setGetSettings(getSettings) {

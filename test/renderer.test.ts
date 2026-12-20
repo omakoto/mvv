@@ -264,5 +264,19 @@ describe('Renderer', () => {
         expect(roll.height).toBe(340);
         expect(renderer.needsAnimation()).toBe(true);
         expect(rollCtx.drawImage).toHaveBeenCalled();
+
+        // The old roll is stretched to the new width. Vertically it follows only the scale
+        // change (2 -> 1 halves it), not the change in window height.
+        const [, , , , srcH, , , dstW, dstH] = rollCtx.drawImage.mock.calls[0]!;
+        expect(dstW).toBe(600);
+        expect(dstH).toBe(srcH / 2);
+
+        // Same scale, different window height: the roll keeps its pixel height.
+        rollCtx.drawImage.mockClear();
+        renderer.resize(600, 800, 1);
+        expect(roll.height).toBe(680);
+        const [, , , , srcH2, , , , dstH2] = rollCtx.drawImage.mock.calls[0]!;
+        expect(srcH2).toBe(340);
+        expect(dstH2).toBe(340);
     });
 });

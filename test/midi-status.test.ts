@@ -84,14 +84,16 @@ describe('MidiRenderingStatus', () => {
         expect(status.getLastNoteOffAgeTick(64)).toBe(2);
     });
 
-    it('tracks damper (CC 64) and sostenuto (CC 66) pedals, ignores CC 11, and resets cleanly (M2.2)', () => {
+    it('tracks damper (CC 64) and sostenuto (CC 66) pedals, maps CC 11 to the damper for wind instruments, and resets cleanly', () => {
         const status = new MidiRenderingStatus();
 
         status.onMidiMessage(new MidiEvent(0, [0xB0, 64, 127]));
         expect(status.damperPedal).toBe(127);
 
-        // CC#11 (Expression) must NOT overwrite damperPedal
+        // CC#11 (Expression / wind controller breath) drives the damper visualization
         status.onMidiMessage(new MidiEvent(10, [0xB0, 11, 80]));
+        expect(status.damperPedal).toBe(80);
+        status.onMidiMessage(new MidiEvent(15, [0xB0, 64, 127]));
         expect(status.damperPedal).toBe(127);
 
         status.onMidiMessage(new MidiEvent(20, [0xB0, 66, 95]));

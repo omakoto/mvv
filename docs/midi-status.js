@@ -99,6 +99,10 @@ export class MidiRenderingStatus {
         else if (status === 0xB0) { // Control Change
             switch (data1) {
                 case 64: // Damper pedal (sustain)
+                // Digital wind instruments have no damper pedal and send their breath level as
+                // CC#11 (Expression), so it is shown as the pedal background to visualize phrasing.
+                // Note that GM files that set CC#11 will also show it as a pedal.
+                case 11: // Expression
                     this.#damperPedal = Math.min(127, Math.max(0, data2));
                     break;
                 case 66: // Sostenuto pedal

@@ -295,7 +295,7 @@ describe('Metronome', () => {
         expect(nullMetronome.isPlaying).toBe(false);
 
         // Async tone.start() promise rejection is handled safely
-        const { tone, scheduledBeats } = createMockTone();
+        const { tone, scheduledBeats, triggerAttackRelease } = createMockTone();
         let resolveStart!: () => void;
         tone.start = vi.fn(() => new Promise<void>((res) => { resolveStart = res; }));
         const metronome = new Metronome({ tone, now: () => 0 });
@@ -306,10 +306,16 @@ describe('Metronome', () => {
         expect(scheduledBeats).toHaveLength(1);
 
         // Background-tab throttling: if Transport.seconds is far ahead of next beat, advance past-due ticks
-        tone.Transport.seconds = 5.0; // 5s ahead of 0.5s interval
+        tone.Transport.seconds = 6.0; // 6s ahead of 0.5s interval
         scheduledBeats[0]!.cb(0);
         const lastScheduled = scheduledBeats[scheduledBeats.length - 1]!;
-        expect(lastScheduled.when).toBeGreaterThanOrEqual(5.0);
+        expect(lastScheduled.when).toBe(6.0);
+
+        // The 11 skipped ticks still advanced the beat position: the tick at 6.0s is tick #12
+        // (4 beats/bar at 0.5s), the downbeat of bar 4, so it is accented.
+        triggerAttackRelease.mockClear();
+        lastScheduled.cb(6.0);
+        expect(triggerAttackRelease).toHaveBeenCalledWith("A5", 0.05, 6.0, 0.8);
         metronome.stop();
     });
 });

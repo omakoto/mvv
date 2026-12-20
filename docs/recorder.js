@@ -6,7 +6,7 @@
  */
 'use strict';
 import { ALWAYS_RECORD_MAX_EVENTS, ALWAYS_RECORD_SECONDS, int } from './config.js';
-import { SmfWriter } from './smf.js';
+import { SmfWriter, collectControllerState } from './smf.js';
 import { DEBUG, debug, info } from './util.js';
 export function recordFilter(ev) {
     switch (ev.status) {
@@ -266,40 +266,6 @@ export class Recorder {
         this.adjustPlaybackPosition(-999999999);
     }
     /**
-     * Collects the effective non-note controller state (CC, Channel Pressure, Pitch Bend)
-     * in chronological order of each parameter's most recent update prior to endTimestamp.
-     */
-    #collectControllerState(events, endTimestamp) {
-        const latest = new Map();
-        for (const ev of events) {
-            if (ev.timestamp >= endTimestamp) {
-                break;
-            }
-            // Replay Control Change (0xBn), Channel Pressure (0xDn), and Pitch Bend (0xEn).
-            // Exclude Note On/Off (0x8n/0x9n), Poly Key Pressure (0xAn), Program Change (0xCn), and System (0xFn).
-            if (ev.status !== 0xB0 && ev.status !== 0xD0 && ev.status !== 0xE0) {
-                continue;
-            }
-            if (DEBUG) {
-                debug("Storing: ", ev.data0, ev.data1, ev.data2);
-            }
-            // CC#121 (Reset All Controllers) clears earlier CC values on the same channel.
-            if (ev.isCC && ev.data1 === 121) {
-                const channelPrefix = 0xB0 | ev.channel;
-                for (const existingKey of Array.from(latest.keys())) {
-                    if ((existingKey >> 8) === channelPrefix) {
-                        latest.delete(existingKey);
-                    }
-                }
-            }
-            const key = (ev.data0 << 8) | (ev.isCC ? ev.data1 : 0);
-            // Delete before set so Map iteration order reflects the latest event timestamp.
-            latest.delete(key);
-            latest.set(key, ev);
-        }
-        return Array.from(latest.values());
-    }
-    /**
      * Core seeking method for fast-forward, rewind, and scrubbing.
      * Re-establishes the state of all MIDI controllers at the destination.
      */
@@ -315,7 +281,7 @@ export class Recorder {
         let newTimestamp = oldTimestamp + deltaMilliseconds;
         newTimestamp = Math.max(0, Math.min(newTimestamp, this.#lastEventTimestamp));
         this.#callbacks.onResetMidi?.();
-        const controllerEvents = this.#collectControllerState(this.#events, newTimestamp);
+        const controllerEvents = collectControllerState(this.#events, newTimestamp);
         for (const ev of controllerEvents) {
             if (DEBUG) {
                 debug("Replying: ", ev.data0, ev.data1, ev.data2);
@@ -522,7 +488,7 @@ export class Recorder {
         const trimmedEvents = this.#events.splice(0, firstEventIndex);
         info(`Trimmed ${trimmedEvents.length} events.`);
         // Snapshot active controllers from the trimmed region and identify notes held across the cut.
-        const activeControllers = this.#collectControllerState(trimmedEvents, Infinity)
+        const activeControllers = collectControllerState(trimmedEvents, Infinity)
             .map(ev => ev.withTimestamp(0));
         const heldAcrossCut = new Set();
         for (const ev of trimmedEvents) {

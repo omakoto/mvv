@@ -154,7 +154,9 @@ export class Controls {
     #activePointerId: number | null = null;
     #pointerDragStartX = 0;
     #pointerDragStartLeft = 0;
-    static readonly #DRAG_SEEK_THROTTLE_MS = 50;
+    // Each seek sends a full MIDI reset plus the replayed controller state, so seeks while
+    // dragging are limited to keep hardware MIDI ports from overflowing.
+    static readonly #DRAG_SEEK_THROTTLE_MS = 100;
 
     constructor(deps: ControlsDeps) {
         this.#coordinator = deps.coordinator;

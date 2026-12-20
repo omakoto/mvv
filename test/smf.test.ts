@@ -6,6 +6,7 @@ import {
     SmfReader,
     SmfWriter,
     TickConverter,
+    collectControllerState,
     downloadMidi,
     loadMidi,
 } from '../src/smf.js';
@@ -295,7 +296,7 @@ describe('smf', () => {
             ]);
         });
 
-        it('bounds tracks missing End-of-Track meta event, preserves running status across 0xF8, and clears on 0xF2/0xF3/SysEx (H4.2, T4)', () => {
+        it('bounds tracks missing End-of-Track meta event, and keeps running status across 0xF8, System Common, SysEx and Meta events', () => {
             const w = new BytesWriter();
             w.writeU32(0x4D546864).writeU32(6).writeU16(1).writeU16(2).writeU16(500);
 
@@ -321,11 +322,12 @@ describe('smf', () => {
                 [200, 64, 80],
             ]);
 
-            // System Common 0xF2, 0xF3, and SysEx 0xF0 clear running status -> following data byte throws
+            // Running status carries over System Common, SysEx and Meta events (lenient parsing)
             for (const sysBytes of [
                 [0xF2, 0x01, 0x02],
                 [0xF3, 0x05],
                 [0xF0, 0x02, 0x7E, 0xF7],
+                [0xFF, 0x01, 0x01, 0x41], // Text meta event
             ]) {
                 const bad = new BytesWriter();
                 bad.writeU32(0x4D546864).writeU32(6).writeU16(0).writeU16(1).writeU16(500);
@@ -333,14 +335,18 @@ describe('smf', () => {
                 trk.writeVar(0).writeU8(0x90).writeU8(60).writeU8(100);
                 trk.writeVar(10);
                 for (const b of sysBytes) trk.writeU8(b);
-                trk.writeVar(10).writeU8(60).writeU8(0); // invalid running status
+                trk.writeVar(10).writeU8(60).writeU8(0); // running status 0x90 vel=0 (Note Off)
                 bad.writeU32(0x4D54726B).writeU32(trk.getSize());
                 for (const b of trk.getBytes()) bad.writeU8(b);
-                expect(() => new SmfReader(bad.getBytes()).getEvents()).toThrow('Invalid running status');
+                const parsed = new SmfReader(bad.getBytes()).getEvents();
+                expect(parsed.map(e => [e.timestamp, e.isNoteOn, e.isNoteOff, e.data1])).toEqual([
+                    [0, true, false, 60],
+                    [20, false, true, 60],
+                ]);
             }
         });
 
-        it('applies Format 1 Track-2 tempo map to Track-1 events and preserves pre-note CC timing (H4.1, H4.3)', () => {
+        it('applies Format 1 Track-2 tempo map to Track-1 events, trims leading silence and keeps pre-note CC state', () => {
             const w = new BytesWriter();
             w.writeU32(0x4D546864).writeU32(6).writeU16(1).writeU16(2).writeU16(500);
 
@@ -361,11 +367,12 @@ describe('smf', () => {
             for (const b of t2.getBytes()) w.writeU8(b);
 
             const events = new SmfReader(w.getBytes()).getEvents();
-            // Pre-note CC at 0ms stays at 0ms; Note On is at 1000ms (60 BPM), Note Off at 2000ms
+            // Note On (1000ms at 60 BPM) moves to 0ms, the pre-note pedal state is kept at 0ms,
+            // and Note Off lands 1000ms after Note On.
             expect(events.map(e => [e.timestamp, e.status, e.data1])).toEqual([
                 [0, 0xB0, 64],
-                [1000, 0x90, 60],
-                [2000, 0x80, 60],
+                [0, 0x90, 60],
+                [1000, 0x80, 60],
             ]);
         });
 
@@ -463,6 +470,23 @@ describe('smf', () => {
             const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
             await expect(loadMidi(new Blob([new Uint8Array([1, 2, 3, 4])]))).rejects.toThrow();
             expect(errSpy).toHaveBeenCalled();
+        });
+    });
+
+    describe('collectControllerState', () => {
+        it('returns the latest value per controller in update order, before endTimestamp', () => {
+            const events = [
+                new MidiEvent(0, [0xB0, 64, 127]),
+                new MidiEvent(10, [0xB0, 7, 100]),
+                new MidiEvent(20, [0xB0, 64, 0]),  // replaces the first CC#64 and moves it last
+                new MidiEvent(30, [0x90, 60, 100]), // notes are ignored
+                new MidiEvent(40, [0xB0, 1, 50]),   // at endTimestamp -> excluded
+            ];
+            const state = collectControllerState(events, 40);
+            expect(state.map(e => [e.timestamp, e.data1, e.data2])).toEqual([
+                [10, 7, 100],
+                [20, 64, 0],
+            ]);
         });
     });
 });

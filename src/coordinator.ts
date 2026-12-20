@@ -8,9 +8,11 @@
 
 import {
     DEFAULT_PLAY_SPEED_INDEX,
+    MAX_FPS,
     ROLL_SCROLL_SPEED_COUNT,
     WAKE_LOCK_MILLIS,
     getCappedPlayIndex,
+    getMinFrameIntervalMs,
     getNextPlaySpeedIndex,
     getNextScrollSpeedIndex,
     getPlaySpeedFactor,
@@ -19,14 +21,13 @@ import {
 } from './config.js';
 import { getNoteFullName, analyzeChord } from './chords.js';
 import { MidiEvent } from './smf.js';
-import { DEBUG, debug, info, toggleDebug } from './util.js';
+import { DEBUG, debug, info, isAnyDialogOpen, toggleDebug } from './util.js';
 import { MidiRenderingStatus } from './midi-status.js';
 import { MidiOutputManager } from './midi-output.js';
 import { Metronome, MetronomeOptions } from './metronome.js';
 import { AlwaysRecorder, Recorder, RecorderState } from './recorder.js';
 import { Renderer } from './renderer.js';
 import { AudioProcessor } from './audio-processor.js';
-import { DialogBase } from './dialogs.js';
 
 export interface CoordinatorUiComponents {
     controls?: { update(): void; updateTimestamp(): void };
@@ -45,6 +46,8 @@ export interface CoordinatorDeps extends CoordinatorUiComponents {
     recorder: Recorder;
     audioProcessor: AudioProcessor;
     scale?: number;
+    /** Upper bound on the drawing frame rate (lower in low-performance mode). */
+    maxFps?: number;
     storage?: Storage | null;
     now?: () => number;
     simulateZeroLengthNotes?: boolean;
@@ -131,6 +134,7 @@ export class Coordinator {
             ? deps.storage
             : (typeof localStorage !== 'undefined' ? localStorage : null);
         this.#now = deps.now ?? (() => performance.now());
+        this.#minFrameIntervalMs = getMinFrameIntervalMs(deps.maxFps ?? MAX_FPS);
         this.#simulateZeroLengthNotes = deps.simulateZeroLengthNotes ?? false;
 
         this.#knownRecorderState = this.#recorder.currentState;
@@ -212,7 +216,7 @@ export class Coordinator {
         debug("onKeyDown", ev.timeStamp, ev.code, ev);
 
         // Block all global shortcuts while a modal dialog is open or an input control has focus.
-        if (DialogBase.isAnyOpen()) {
+        if (isAnyDialogOpen()) {
             return;
         }
         const target = ev.target as HTMLElement | null;
@@ -617,8 +621,13 @@ export class Coordinator {
         if (this.#recorder.isRecording || !this.#recorder.isAnythingRecorded || this.#recorder.isBeginning) {
             return;
         }
-        // Always confirm before discarding events.
-        this.#confirmBox?.show("Trim recording before current position?", () => {
+        // Always confirm before discarding events. Past the last event (e.g. paused in the
+        // decay tail after the end), trimming removes everything, so say so explicitly.
+        const removesEverything = this.#recorder.currentPlaybackTimestamp > this.#recorder.lastEventTimestamp;
+        const message = removesEverything
+            ? "The current position is past the last event. Delete the whole recording?"
+            : "Trim recording before current position?";
+        this.#confirmBox?.show(message, () => {
             this.#recorder.trimBefore();
             this.updateUi();
         });
@@ -885,6 +894,7 @@ export class Coordinator {
     #animating = false;
     #animationFrameId: number | null = null;
     #lastFrameTime: number | null = null;
+    #minFrameIntervalMs: number;
 
     get isAnimating(): boolean {
         return this.#animating;
@@ -911,11 +921,18 @@ export class Coordinator {
                 return;
             }
             const now = this.#now();
+            this.#frames++;
+
+            // Skip this vsync if it comes too soon after the last drawn frame (frame-rate cap).
+            if (this.#lastFrameTime !== null && (now - this.#lastFrameTime) < this.#minFrameIntervalMs) {
+                this.#animationFrameId = requestAnimationFrame(() => loop(forceRequest));
+                return;
+            }
+
             const rawDelta = this.#lastFrameTime === null ? (1000 / 60) : (now - this.#lastFrameTime);
             const deltaMs = Math.max(0, Math.min(rawDelta, 100));
             this.#lastFrameTime = now;
 
-            this.#frames++;
             this.#flips++;
 
             this.onDraw(now, deltaMs);
@@ -955,8 +972,12 @@ export class Coordinator {
         }
     }
 
-    onResize(): void {
-        this.#renderer.resize();
+    /** Adapts to a new window size and, if given, a new rendering scale (devicePixelRatio). */
+    onResize(scale?: number): void {
+        if (scale !== undefined && Number.isFinite(scale) && scale > 0) {
+            this.#scale = scale;
+        }
+        this.#renderer.resize(undefined, undefined, scale);
         this.startAnimationLoop();
     }
 
