@@ -85,8 +85,10 @@ MVV is written in TypeScript and uses `npm` for its build process.
 ### Setup & Build
 1. Install dependencies:
    ```bash
-   npm install
+   npm ci
    ```
+   `npm ci` installs the exact versions recorded in `package-lock.json`, so everyone builds with the same dependencies. Use `npm install` only when you intend to add or change a dependency.
+
    *Note: `@types/webmidi` is pinned to `^2.1.0` to maintain compatibility with the native Web MIDI API. Do not upgrade to v3.*
 
 2. Build the project:
@@ -100,6 +102,13 @@ To start a local development server with live-reloading:
 ```bash
 npm start
 ```
+
+### Updating Dependencies
+To update dependencies to the newest versions allowed by the ranges in `package.json`:
+```bash
+./scripts/update-deps.sh
+```
+The script updates `package-lock.json`, reinstalls from it with `npm ci`, and runs the type check, tests, and build. It does not apply major-version upgrades; it lists them at the end so you can bump the range in `package.json` by hand. Commit `package.json` and `package-lock.json` together afterward.
 
 ---
 
