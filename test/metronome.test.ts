@@ -318,4 +318,74 @@ describe('Metronome', () => {
         expect(triggerAttackRelease).toHaveBeenCalledWith("A5", 0.05, 6.0, 0.8);
         metronome.stop();
     });
+
+    it('BpmManager.skipTicks validates non-finite, non-positive, and fractional counts and wraps cleanly', () => {
+        const mgr = new BpmManager(makeOptions({ bpm: 120, beats: 4, subBeats: 1 }), () => 0);
+        mgr.skipTicks(0);
+        mgr.skipTicks(-5);
+        mgr.skipTicks(NaN);
+        mgr.skipTicks(Infinity);
+        expect(mgr.posInCycle).toBe(0);
+
+        // Fractional count is truncated to a whole integer; modulo wraps around cycle
+        mgr.skipTicks(5.9);
+        expect(mgr.posInCycle).toBe(1);
+        mgr.skipTicks(3);
+        expect(mgr.posInCycle).toBe(0);
+    });
+
+    it('catches up cleanly after multi-hour sleep with extreme polyrhythm without looping millions of times', () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        // Fixed tempo: 500 BPM, 7 beats, 32 sub-beats -> cycle=224, measure=0.84s, interval=0.00375s.
+        // 36,036s = 42,900 full bars (9,609,600 ticks, % 224 === 0), landing on an accented downbeat.
+        const fixed = createMockTone();
+        const fixedMetro = new Metronome({ tone: fixed.tone, now: () => 0 });
+        fixedMetro.start(makeOptions({ bpm: 500, beats: 7, subBeats: 32 }));
+        fixed.tone.Transport.seconds = 36_036;
+        fixed.scheduledBeats[0]!.cb(0);
+        const nextFixed = fixed.scheduledBeats[fixed.scheduledBeats.length - 1]!;
+        expect(nextFixed.when).toBeGreaterThanOrEqual(36_036);
+        fixed.triggerAttackRelease.mockClear();
+        nextFixed.cb(nextFixed.when);
+        expect(fixed.triggerAttackRelease).toHaveBeenCalledWith("E6", 0.05, nextFixed.when, 0.8);
+        expect(fixed.triggerAttackRelease).toHaveBeenCalledWith("A5", 0.05, nextFixed.when, 0.8);
+        fixedMetro.stop();
+
+        // Ping-pong auto-tempo (never hits mode=0): bounded step cap + O(1) jump finishes instantaneously.
+        const auto = createMockTone();
+        const autoMetro = new Metronome({ tone: auto.tone, now: () => 0 });
+        autoMetro.start(makeOptions({
+            bpm: 120,
+            beats: 4,
+            subBeats: 1,
+            automaticIncrease: true,
+            increaseAfterBars: 1,
+            increaseBpm: 5,
+            increaseMaxBpm: 160,
+            automaticDecrease: true,
+            decreaseAfterBars: 1,
+            decreaseBpm: 5,
+            decreaseMinBpm: 100,
+        }));
+        auto.tone.Transport.seconds = 36_000;
+        auto.scheduledBeats[0]!.cb(0);
+        const nextAuto = auto.scheduledBeats[auto.scheduledBeats.length - 1]!;
+        expect(nextAuto.when).toBeGreaterThanOrEqual(36_000);
+        expect(autoMetro.currentBpm).toBeGreaterThanOrEqual(100);
+        expect(autoMetro.currentBpm).toBeLessThanOrEqual(160);
+        autoMetro.stop();
+
+        // Non-finite or huge Transport.seconds does not hang or corrupt beat scheduling.
+        for (const badSec of [NaN, Infinity, -Infinity, Number.MAX_VALUE, 1e18 + 9000]) {
+            const edge = createMockTone();
+            const edgeMetro = new Metronome({ tone: edge.tone, now: () => 0 });
+            edgeMetro.start(makeOptions({ bpm: 120, beats: 4, subBeats: 1 }));
+            edge.tone.Transport.seconds = badSec;
+            edge.scheduledBeats[0]!.cb(0);
+            const scheduled = edge.scheduledBeats[edge.scheduledBeats.length - 1]!;
+            expect(Number.isFinite(scheduled.when)).toBe(true);
+            edgeMetro.stop();
+        }
+    });
 });

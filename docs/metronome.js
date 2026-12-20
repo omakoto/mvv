@@ -131,6 +131,27 @@ export class BpmManager {
     get posInCycle() {
         return this.#posInCycle;
     }
+    get isAutoTempoActive() {
+        return this.#mode !== 0;
+    }
+    /**
+     * Advances the cycle position by a large number of ticks in O(1) without stepping
+     * tick-by-tick, used when catching up after long pauses (e.g. system sleep).
+     */
+    skipTicks(count) {
+        if (!Number.isFinite(count)) {
+            return;
+        }
+        const whole = Math.trunc(count);
+        if (whole <= 0) {
+            return;
+        }
+        this.#posInCycle = (this.#posInCycle + whole) % this.#cycle;
+        if (this.#mode !== 0) {
+            this.#lastChangedBar = Math.max(0, this.#currentBar);
+            this.#lastChangedTime = this.#now();
+        }
+    }
     adjustTempo(increment) {
         if (increment == 0) {
             return;
@@ -319,18 +340,52 @@ export class Metronome {
                 this.#onBeatLine?.(scheduledLineType);
             }, time);
         }
-        // Schedule the next beat tick.
+        // Schedule the next beat tick and catch up silently if delayed past past-due ticks.
         bpmm.advance();
         this.#nextTime += bpmm.intervalSec;
-        // A background tab can delay this callback past several ticks. Skip the past-due ticks
-        // silently instead of playing them in a burst, but still advance the beat position
-        // (and bar count for auto-tempo) for each of them so the accents stay on the beat.
-        const transportSec = typeof tone.Transport.seconds === 'number' ? tone.Transport.seconds : 0;
-        while (bpmm.intervalSec > 0 && this.#nextTime < transportSec) {
+        const transportSec = typeof tone.Transport.seconds === 'number' && Number.isFinite(tone.Transport.seconds)
+            ? tone.Transport.seconds
+            : 0;
+        this.#catchUp(bpmm, transportSec);
+        tone.Transport.scheduleOnce((nextTime) => this.#beat(nextTime, session), this.#nextTime);
+    }
+    /**
+     * Skips past-due ticks silently after a background-tab pause or system sleep while
+     * keeping the beat phase intact. Steps tick-by-tick while auto-tempo is active up to
+     * a bounded cap, then jumps any remaining gap in O(1).
+     */
+    #catchUp(bpmm, transportSec) {
+        if (!(bpmm.intervalSec > 0 && this.#nextTime < transportSec)) {
+            return;
+        }
+        const maxStepTicks = 1024;
+        let stepped = 0;
+        while (bpmm.isAutoTempoActive && stepped < maxStepTicks && bpmm.intervalSec > 0 && this.#nextTime < transportSec) {
             bpmm.advance();
             this.#nextTime += bpmm.intervalSec;
+            stepped++;
         }
-        tone.Transport.scheduleOnce((nextTime) => this.#beat(nextTime, session), this.#nextTime);
+        if (!(bpmm.intervalSec > 0 && this.#nextTime < transportSec)) {
+            return;
+        }
+        const missed = Math.ceil((transportSec - this.#nextTime) / bpmm.intervalSec);
+        if (!Number.isFinite(missed)) {
+            this.#nextTime = transportSec;
+            return;
+        }
+        bpmm.skipTicks(missed);
+        this.#nextTime += missed * bpmm.intervalSec;
+        // Guard against floating-point rounding leaving #nextTime slightly behind transportSec,
+        // breaking immediately if float ULP exceeds intervalSec.
+        while (this.#nextTime < transportSec) {
+            const prev = this.#nextTime;
+            bpmm.advance();
+            this.#nextTime += bpmm.intervalSec;
+            if (this.#nextTime <= prev) {
+                this.#nextTime = transportSec;
+                break;
+            }
+        }
     }
     stop() {
         if (!this.isPlaying) {
