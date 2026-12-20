@@ -6,8 +6,20 @@
 
 'use strict';
 
+export function parseDebugParam(search: string): boolean {
+    const raw = (new URLSearchParams(search)).get("debug");
+    if (!raw) {
+        return false;
+    }
+    if (raw.toLowerCase() === "true") {
+        return true;
+    }
+    const parsed = parseInt(raw, 10);
+    return !Number.isNaN(parsed) && parsed !== 0;
+}
+
 let DEBUG = typeof window !== 'undefined' && window.location
-    ? parseInt((new URLSearchParams(window.location.search)).get("debug") ?? "0", 10) !== 0
+    ? parseDebugParam(window.location.search)
     : false;
 
 function getStatusElement(): JQuery<HTMLElement> | null {

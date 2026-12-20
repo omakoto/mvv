@@ -59,12 +59,23 @@ describe('config', () => {
             expect(cfg.lowPerfMode).toBe(true);
             expect(cfg.playbackResolutionMs).toBeCloseTo(1000 / 240);
         });
+
+        it('parses lp=true, lp=-1, invalid devicePixelRatio, and clamps scale (M5.3)', () => {
+            expect(readRuntimeConfig('?lp=true', 1).lowPerfMode).toBe(true);
+            expect(readRuntimeConfig('?lp=-1', 1).lowPerfMode).toBe(true);
+            expect(readRuntimeConfig('', NaN).scale).toBe(1);
+            expect(readRuntimeConfig('', 0).scale).toBe(1);
+            expect(readRuntimeConfig('?scale=10', 1).scale).toBe(4);
+            expect(readRuntimeConfig('?scale=0.1', 1).scale).toBe(0.25);
+        });
     });
 
     describe('scroll speed helpers', () => {
-        it('returns scaled speeds for normal/fast and fixed speeds for slowest/slow', () => {
+        it('returns scaled speeds for normal/fast, clamps < 50% zoom to >= 1, and returns fixed speeds for slowest/slow (M1.5)', () => {
             expect(getScrollSpeedPx(0, 2)).toBe(4);
             expect(getScrollSpeedPx(1, 2)).toBe(8);
+            expect(getScrollSpeedPx(0, 0.25)).toBe(1);
+            expect(getScrollSpeedPx(1, 0.25)).toBe(1);
             expect(getScrollSpeedPx(2, 2)).toBe(0.25);
             expect(getScrollSpeedPx(3, 2)).toBe(1);
         });

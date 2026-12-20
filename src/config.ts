@@ -49,19 +49,29 @@ export function scaleValue(v: number, scale: number): number {
 
 export function readRuntimeConfig(search: string, devicePixelRatio: number): RuntimeConfig {
     const params = new URLSearchParams(search);
-    const lowPerfMode = parseInt("0" + params.get("lp"), 10) !== 0;
 
-    const scaleArg = parseFloat("0" + params.get("scale"));
-    const scale = scaleArg > 0 ? scaleArg : devicePixelRatio;
+    const lpRaw = params.get("lp");
+    const lpParsed = lpRaw !== null ? parseInt(lpRaw, 10) : NaN;
+    const lowPerfMode = lpRaw !== null && (lpRaw.toLowerCase() === "true" || (!Number.isNaN(lpParsed) && lpParsed !== 0));
 
-    const playbackResolutionArg = parseInt("0" + params.get("pres"), 10);
-    const playbackResolutionMs = 1000 / (playbackResolutionArg > 0 ? playbackResolutionArg : lowPerfMode ? 60 : 120);
+    const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+    const scaleRaw = params.get("scale");
+    const scaleArg = scaleRaw !== null ? parseFloat(scaleRaw) : NaN;
+    const rawScale = Number.isFinite(scaleArg) && scaleArg > 0 ? scaleArg : safeDpr;
+    const scale = Math.min(4, Math.max(0.25, rawScale));
+
+    const presRaw = params.get("pres");
+    const playbackResolutionArg = presRaw !== null ? parseInt(presRaw, 10) : NaN;
+    const presHz = Number.isFinite(playbackResolutionArg) && playbackResolutionArg > 0
+        ? Math.min(1000, Math.max(1, playbackResolutionArg))
+        : (lowPerfMode ? 60 : 120);
+    const playbackResolutionMs = 1000 / presHz;
 
     return { lowPerfMode, scale, playbackResolutionMs };
 }
 
 export function getScrollSpeedPx(index: number, scale: number): number {
-    const speeds = [scaleValue(2, scale), scaleValue(4, scale), 0.25, 1];
+    const speeds = [Math.max(1, scaleValue(2, scale)), Math.max(1, scaleValue(4, scale)), 0.25, 1];
     return speeds[index]!;
 }
 

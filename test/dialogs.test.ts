@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ConfirmBox, MetronomeBox, MidiOutputBox, SaveAsBox } from '../src/dialogs.js';
+import { ConfirmBox, DialogBase, MetronomeBox, MidiOutputBox, SaveAsBox } from '../src/dialogs.js';
 import { MetronomeOptions } from '../src/metronome.js';
-import { createMockPopboxFactory, setupMvvDom } from './helpers/dom-setup.js';
+import { setupMvvDom } from './helpers/dom-setup.js';
 
 describe('dialogs', () => {
     beforeEach(() => {
@@ -10,67 +10,104 @@ describe('dialogs', () => {
         vi.spyOn(console, 'log').mockImplementation(() => {});
     });
 
+    describe('DialogBase', () => {
+        it('tracks open dialogs with isAnyOpen() and closes on backdrop click', () => {
+            const box = new ConfirmBox();
+            expect(DialogBase.isAnyOpen()).toBe(false);
+            expect(box.isOpen).toBe(false);
+
+            box.show('Hello?', vi.fn());
+            expect(DialogBase.isAnyOpen()).toBe(true);
+            expect(box.isOpen).toBe(true);
+
+            // Clicking inside the container does not close
+            const insideEl = document.getElementById('confirm_text')!;
+            insideEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            expect(box.isOpen).toBe(true);
+
+            // Clicking directly on the <dialog> backdrop closes it
+            const dialogEl = document.getElementById('confirm_box')!;
+            dialogEl.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            expect(box.isOpen).toBe(false);
+            expect(DialogBase.isAnyOpen()).toBe(false);
+        });
+    });
+
     describe('SaveAsBox', () => {
         it('refuses to open when nothing is recorded', () => {
-            const { factory, instances } = createMockPopboxFactory();
             const recorder = { isAnythingRecorded: false, download: vi.fn() };
-            const box = new SaveAsBox(recorder, factory, () => '2026-01-01-12-00-00');
+            const box = new SaveAsBox(recorder, () => '2026-01-01-12-00-00');
 
             box.open();
-            expect(instances).toHaveLength(0);
+            expect(box.isOpen).toBe(false);
             expect($('#status').text()).toBe('Nothing is recorded');
         });
 
         it('opens with timestamp filename, downloads with .mid extension, and handles Enter/Escape', () => {
-            const { factory, instances } = createMockPopboxFactory();
             const recorder = { isAnythingRecorded: true, download: vi.fn() };
-            const box = new SaveAsBox(recorder, factory, () => '2026-01-01-12-00-00');
+            const box = new SaveAsBox(recorder, () => '2026-01-01-12-00-00');
 
             box.open();
-            expect(instances).toHaveLength(1);
-            expect(instances[0]!.open).toHaveBeenCalledWith('save_as_box');
+            expect(box.isOpen).toBe(true);
             expect($('#save_as_filename').val()).toBe('mvv-2026-01-01-12-00-00');
 
             // Pressing Enter triggers Save
             $('#save_as_filename').trigger($.Event('keydown', { code: 'Enter' }));
-            expect(instances[0]!.clear).toHaveBeenCalledTimes(1);
+            expect(box.isOpen).toBe(false);
             expect(recorder.download).toHaveBeenCalledWith('mvv-2026-01-01-12-00-00.mid');
             expect($('#status').text()).toBe('Saved as mvv-2026-01-01-12-00-00.mid');
 
-            // Empty filename shows warning and skips download
+            // Empty/whitespace filename shows warning, keeps dialog open, and skips download (M5.5)
             box.open();
-            $('#save_as_filename').val('');
+            $('#save_as_filename').val('   ');
             $('#save').trigger('click');
+            expect(box.isOpen).toBe(true);
             expect(recorder.download).toHaveBeenCalledTimes(1);
             expect($('#status').text()).toBe('Empty filename');
 
-            // Escape cancels and clears reused popbox without leaking extra instances
+            // Does not duplicate .mid.mid or .midi extension (M5.5)
+            $('#save_as_filename').val('  my-song.mid  ');
+            $('#save').trigger('click');
+            expect(box.isOpen).toBe(false);
+            expect(recorder.download).toHaveBeenLastCalledWith('my-song.mid');
+
+            // Escape cancels and closes dialog
             box.open();
-            expect(instances).toHaveLength(1);
+            expect(box.isOpen).toBe(true);
             $('#save').trigger($.Event('keydown', { code: 'Escape' }));
-            expect(instances[0]!.clear).toHaveBeenCalledTimes(3);
+            expect(box.isOpen).toBe(false);
+        });
+
+        it('does not trigger OK when Enter is pressed on a focused button (R3)', () => {
+            const recorder = { isAnythingRecorded: true, download: vi.fn() };
+            const box = new SaveAsBox(recorder, () => '2026-01-01-12-00-00');
+
+            box.open();
+            expect(box.isOpen).toBe(true);
+            $('#save_as_cancel').trigger($.Event('keydown', { code: 'Enter' }));
+            expect(recorder.download).not.toHaveBeenCalled();
+            expect(box.isOpen).toBe(true);
         });
     });
 
     describe('ConfirmBox', () => {
         it('invokes callback on OK/Enter and skips callback on Cancel/Escape', () => {
-            const { factory, instances } = createMockPopboxFactory();
-            const confirmBox = new ConfirmBox(factory);
+            const confirmBox = new ConfirmBox();
             const onOk = vi.fn();
 
             confirmBox.show('Discard recording?', onOk);
             expect($('#confirm_text').text()).toBe('Discard recording?');
-            expect(instances[0]!.open).toHaveBeenCalledWith('confirm_box');
+            expect(confirmBox.isOpen).toBe(true);
 
             $('#confirm_box').trigger($.Event('keydown', { code: 'Enter' }));
-            expect(instances[0]!.clear).toHaveBeenCalledTimes(1);
+            expect(confirmBox.isOpen).toBe(false);
             expect(onOk).toHaveBeenCalledTimes(1);
 
             const onCancelTest = vi.fn();
             confirmBox.show('Second confirm?', onCancelTest);
-            expect(instances).toHaveLength(1);
+            expect(confirmBox.isOpen).toBe(true);
             $('#confirm_box').trigger($.Event('keydown', { code: 'Escape' }));
-            expect(instances[0]!.clear).toHaveBeenCalledTimes(2);
+            expect(confirmBox.isOpen).toBe(false);
             expect(onCancelTest).not.toHaveBeenCalled();
         });
     });
@@ -95,12 +132,11 @@ describe('dialogs', () => {
         }
 
         it('populates fields, manages auto-tempo disablement, validates inputs, and returns updated options', () => {
-            const { factory, instances } = createMockPopboxFactory();
-            const box = new MetronomeBox(factory);
+            const box = new MetronomeBox();
             const onOk = vi.fn();
 
             box.show(defaultOpts(), onOk);
-            expect(instances[0]!.open).toHaveBeenCalledWith('metronome_box');
+            expect(box.isOpen).toBe(true);
             expect($('#metronome_bpm').val()).toBe('120');
             expect($('#increase_tempo_after').prop('disabled')).toBe(true);
 
@@ -120,18 +156,32 @@ describe('dialogs', () => {
             expect($('#metronome_bpm').val()).toBe('500');
             expect(onOk).not.toHaveBeenCalled();
 
+            // Cross-field validation: increaseMaxBpm must be > bpm (M3.1)
+            $('#metronome_bpm').val('150');
+            $('#increase_tempo_enabled').prop('checked', true).trigger('change');
+            $('#increase_tempo_max').val('150');
+            $('#metronome_ok').trigger('click');
+            expect(onOk).not.toHaveBeenCalled();
+            expect($('#status').text()).toBe('Max BPM must be greater than initial BPM');
+
+            // Cross-field validation: decreaseMinBpm must be < bpm (M3.1)
+            $('#increase_tempo_max').val('180');
+            $('#decrease_tempo_enabled').prop('checked', true).trigger('change');
+            $('#decrease_tempo_min').val('150');
+            $('#metronome_ok').trigger('click');
+            expect(onOk).not.toHaveBeenCalled();
+            expect($('#status').text()).toBe('Min BPM must be less than initial BPM');
+
             // Valid BPM + empty beats/subBeats use defaults (4 and 0), enable both auto-increase (seconds) and auto-decrease (bars)
             $('#metronome_bpm').val('132');
             $('#metronome_main_beats').val('');
             $('#metronome_sub_beats').val('');
-            $('#increase_tempo_enabled').prop('checked', true).trigger('change');
             expect($('#increase_tempo_after').prop('disabled')).toBe(false);
             $('#increase_tempo_after').val('15');
             $('input[name="increase_tempo_unit"][value="seconds"]').prop('checked', true);
             $('#increase_tempo_bpm').val('8');
             $('#increase_tempo_max').val('180');
 
-            $('#decrease_tempo_enabled').prop('checked', true).trigger('change');
             expect($('#decrease_tempo_after').prop('disabled')).toBe(false);
             $('#decrease_tempo_after').val('2');
             $('input[name="decrease_tempo_unit"][value="bars"]').prop('checked', true);
@@ -155,18 +205,33 @@ describe('dialogs', () => {
             expect(result.decreaseBpm).toBe(4);
             expect(result.decreaseMinBpm).toBe(90);
 
-            // Cancel button clears reused popbox without invoking callback
+            // Cancel button closes dialog without invoking callback
             const onCancel = vi.fn();
             box.show(defaultOpts(), onCancel);
-            expect(instances).toHaveLength(1);
+            expect(box.isOpen).toBe(true);
             $('#metronome_cancel').trigger('click');
-            expect(instances[0]!.clear).toHaveBeenCalledTimes(2);
+            expect(box.isOpen).toBe(false);
             expect(onCancel).not.toHaveBeenCalled();
         });
 
+        it('clears focusedInput when disabling its fieldset (M3.3)', () => {
+            const box = new MetronomeBox();
+            const opts = defaultOpts();
+            opts.automaticIncrease = true;
+            box.show(opts, vi.fn());
+
+            const maxEl = $('#increase_tempo_max')[0] as HTMLInputElement;
+            $('#increase_tempo_max').trigger('focus');
+            maxEl.setSelectionRange(maxEl.value.length, maxEl.value.length);
+
+            // Disabling the fieldset clears focusedInput so keypad clicks do nothing
+            $('#increase_tempo_enabled').prop('checked', false).trigger('change');
+            $('#metronome_keypad .keypad_key').filter((_, el) => $(el).text() === '7').trigger('click');
+            expect(maxEl.value).toBe('160');
+        });
+
         it('keeps sensible UI defaults for fresh MetronomeOptions and ignores checkbox focus for keypad', () => {
-            const { factory } = createMockPopboxFactory();
-            const box = new MetronomeBox(factory);
+            const box = new MetronomeBox();
             box.show(new MetronomeOptions(), vi.fn());
 
             expect($('#increase_tempo_after').val()).toBe('1');
@@ -186,10 +251,9 @@ describe('dialogs', () => {
             expect(bpmEl.value).toBe('1205');
         });
 
-        it('supports keypad, adjustment keys, keyboard arrows, PageDown, and tap tempo', () => {
+        it('supports keypad caret/selection insertion, adjustment keys, keyboard arrows, PageDown, and tap tempo', () => {
             let nowMs = 1000;
-            const { factory } = createMockPopboxFactory();
-            const box = new MetronomeBox(factory, () => nowMs);
+            const box = new MetronomeBox(() => nowMs);
             box.show(defaultOpts(), vi.fn());
 
             const bpmInput = $('#metronome_bpm');
@@ -205,7 +269,18 @@ describe('dialogs', () => {
             $('#metronome_keypad .keypad_key').filter((_, el) => $(el).text() === '5').trigger('click');
             expect(inputEl.value).toBe('95');
 
-            // Backspace -> '9'
+            // Mid-string caret insertion: position 1 -> insert '2' -> '925'
+            inputEl.setSelectionRange(1, 1);
+            $('#metronome_keypad .keypad_key').filter((_, el) => $(el).text() === '2').trigger('click');
+            expect(inputEl.value).toBe('925');
+            expect(inputEl.selectionStart).toBe(2);
+
+            // Backspace deletes character before caret -> '95'
+            $('#metronome_keypad .keypad_key').filter((_, el) => $(el).text() === 'BS').trigger('click');
+            expect(inputEl.value).toBe('95');
+
+            // Backspace at end -> '9'
+            inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
             $('#metronome_keypad .keypad_key').filter((_, el) => $(el).text() === 'BS').trigger('click');
             expect(inputEl.value).toBe('9');
 
@@ -238,8 +313,10 @@ describe('dialogs', () => {
             $('#metronome_tap').trigger('click');
             expect(bpmInput.val()).toBe('120');
 
-            // Closing popbox resets tap history so next tap alone does not change BPM
-            $('#metronome_box').trigger('popbox_closing');
+            // Closing dialog resets tap history so next tap alone does not change BPM
+            $('#metronome_cancel').trigger('click');
+            expect(box.isOpen).toBe(false);
+            box.show(defaultOpts(), vi.fn());
             nowMs = 2000;
             $('#metronome_tap').trigger('click');
             expect(bpmInput.val()).toBe('120');
@@ -248,7 +325,6 @@ describe('dialogs', () => {
 
     describe('MidiOutputBox', () => {
         it('populates device options, pre-selects active device, and saves selection on OK', () => {
-            const { factory, instances } = createMockPopboxFactory();
             const devA = { name: 'Piano A' } as WebMidi.MIDIOutput;
             const devB = { name: 'Synth B' } as WebMidi.MIDIOutput;
 
@@ -260,10 +336,10 @@ describe('dialogs', () => {
                 getMidiOut: () => devB,
             };
 
-            const box = new MidiOutputBox(selector, outputManager, factory);
+            const box = new MidiOutputBox(selector, outputManager);
             box.open();
 
-            expect(instances[0]!.open).toHaveBeenCalledWith('midi_output_box');
+            expect(box.isOpen).toBe(true);
             const options = $('#midi_output_select option');
             expect(options).toHaveLength(2);
             expect($('#midi_output_select').val()).toBe('Synth B');
@@ -271,7 +347,7 @@ describe('dialogs', () => {
             $('#midi_output_select').val('Piano A');
             $('#midi_output_ok').trigger('click');
             expect(selector.selectDevice).toHaveBeenCalledWith('Piano A');
-            expect(instances[0]!.clear).toHaveBeenCalledTimes(1);
+            expect(box.isOpen).toBe(false);
         });
     });
 });

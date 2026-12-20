@@ -69,8 +69,10 @@ describe('Renderer', () => {
         // Roll scrolled, pedal filled, on-line drawn, note block drawn
         expect(rollCtx.drawImage).toHaveBeenCalled();
         expect(rollCtx.fillRect).toHaveBeenCalled();
-        // Extra metronome line stroked with dash, then dash reset to solid so note names aren't dashed
+        // Extra metronome line stroked as a single horizontal dashed line, then dash reset to solid
         expect(rollCtx.setLineDash).toHaveBeenNthCalledWith(1, expect.arrayContaining([expect.any(Number)]));
+        expect(rollCtx.moveTo).toHaveBeenCalledTimes(1);
+        expect(rollCtx.lineTo).toHaveBeenCalledTimes(1);
         expect(rollCtx.stroke).toHaveBeenCalledTimes(1);
         expect(rollCtx.setLineDash).toHaveBeenLastCalledWith([]);
         // Note name drawn for just-pressed C4 (octave stripped -> "C")
@@ -209,5 +211,58 @@ describe('Renderer', () => {
         expect(renderer.isVideoMuted).toBe(true);
         renderer.show();
         expect(renderer.isVideoMuted).toBe(false);
+    });
+
+    it('draws octave lines with drawHeight in slow/slowest scroll modes and uses BAR_H on #bar (R1, M1.5)', () => {
+        settings.scrollSpeedPx = 0.25;
+        settings.scrollSpeedFactor = 0.125;
+        settings.isShowingOctaveLines = true;
+
+        const barCtx = contexts.get('bar')!;
+        const rollCtx = contexts.get('roll')!;
+        barCtx.fillRect.mockClear();
+        rollCtx.fillRect.mockClear();
+
+        renderer.onDraw(1000);
+
+        // With scale=2, hlineHeight is 4, so drawHeight is 4 even on a 0px scroll frame.
+        const octaveRollCalls = rollCtx.fillRect.mock.calls.filter(([, y, , h]) => y === 0 && h === 4);
+        expect(octaveRollCalls.length).toBeGreaterThan(0);
+
+        // #bar has 1 full-height clear + octave lines spanning the full BAR_H (150px for 1000 * 0.15)
+        const octaveBarCalls = barCtx.fillRect.mock.calls.filter(([, y, , h]) => y === 0 && h === 150);
+        expect(octaveBarCalls.length).toBe(octaveRollCalls.length + 1);
+    });
+
+    it('prioritizes drawExtraLine lower indices (0 > 1 > 2 > 3) and ignores out-of-bounds types (M1.4)', () => {
+        const rollCtx = contexts.get('roll')!;
+
+        renderer.drawExtraLine(-1);
+        renderer.drawExtraLine(99);
+        renderer.onDraw(1000);
+        expect(rollCtx.stroke).not.toHaveBeenCalled();
+
+        renderer.drawExtraLine(3); // audio attack (#FFFFC0)
+        renderer.drawExtraLine(1); // main beat (#FFC0FF)
+        renderer.drawExtraLine(2); // sub-beat (#C0C0FF) - should NOT override 1
+        renderer.drawExtraLine(0); // downbeat accent (#FF9090) - should override 1
+        renderer.onDraw(1020);
+        expect(rollCtx.stroke).toHaveBeenCalledTimes(1);
+        expect(rollCtx.strokeStyle).toBe('#FF9090');
+    });
+
+    it('updates canvas dimensions on resize() and preserves existing roll content (M1.5)', () => {
+        const bar = document.getElementById('bar') as HTMLCanvasElement;
+        const roll = document.getElementById('roll') as HTMLCanvasElement;
+        const rollCtx = contexts.get('roll')!;
+        rollCtx.drawImage.mockClear();
+
+        renderer.resize(600, 400, 1);
+        expect(bar.width).toBe(600);
+        expect(bar.height).toBe(60); // 400 * 0.15
+        expect(roll.width).toBe(600);
+        expect(roll.height).toBe(340);
+        expect(renderer.needsAnimation()).toBe(true);
+        expect(rollCtx.drawImage).toHaveBeenCalled();
     });
 });

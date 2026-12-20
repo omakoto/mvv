@@ -36,7 +36,7 @@ describe('MidiOutputManager', () => {
         expect(() => manager.sendEvent([0x90, 60, 100], 0)).not.toThrow();
     });
 
-    it('sends full 16-channel reset sequence and system reset on setMidiOut', () => {
+    it('sends full 16-channel reset sequence without 0xFF system reset on setMidiOut (H3.1)', () => {
         vi.spyOn(console, 'log').mockImplementation(() => {});
         const manager = new MidiOutputManager();
         const device = createMockOutput('Roland FP-30');
@@ -45,11 +45,14 @@ describe('MidiOutputManager', () => {
         expect(manager.anyDeviceSelected).toBe(true);
         expect(manager.getMidiOut()).toBe(device);
         expect(device.clear).toHaveBeenCalledTimes(1);
-        // 16 channels * 2 CCs (123 + 121) + 1 system reset (255) = 33 messages
-        expect(device.send).toHaveBeenCalledTimes(33);
+        // 16 channels * 5 messages (CC#123, CC#121, CC#64, CC#66, Pitch Bend center) = 80 messages
+        expect(device.send).toHaveBeenCalledTimes(80);
         expect(device.send).toHaveBeenCalledWith([176, 123, 0], 0);
         expect(device.send).toHaveBeenCalledWith([176 + 15, 121, 0], 0);
-        expect(device.send).toHaveBeenLastCalledWith([255], 0);
+        expect(device.send).toHaveBeenCalledWith([176, 64, 0], 0);
+        expect(device.send).toHaveBeenCalledWith([176 + 15, 66, 0], 0);
+        expect(device.send).toHaveBeenLastCalledWith([0xE0 + 15, 0, 64], 0);
+        expect(device.send).not.toHaveBeenCalledWith([255], expect.anything());
 
         device.send.mockClear();
         manager.sendEvent([0x90, 60, 100], 42);
@@ -61,7 +64,20 @@ describe('MidiOutputManager', () => {
         const manager = new MidiOutputManager();
         const device = createMockOutput('Chrome MIDI Out', false);
         expect(() => manager.setMidiOut(device)).not.toThrow();
-        expect(device.send).toHaveBeenCalledTimes(33);
+        expect(device.send).toHaveBeenCalledTimes(80);
+    });
+
+    it('catches disconnected-port send() and clear() exceptions safely (H3.3)', () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const manager = new MidiOutputManager();
+        const device = createMockOutput('Unplugged Synth');
+        device.clear!.mockImplementation(() => { throw new Error('Port closed'); });
+        device.send.mockImplementation(() => { throw new Error('Device disconnected'); });
+
+        expect(() => manager.setMidiOut(device)).not.toThrow();
+        expect(() => manager.sendEvent([0x90, 60, 100], 0)).not.toThrow();
+        expect(warnSpy).toHaveBeenCalled();
     });
 });
 
@@ -134,7 +150,7 @@ describe('MidiOutputDeviceSelector', () => {
         const piano = createMockOutput('Yamaha P-125');
         (piano as any).state = 'connected';
         selector.setDevices([piano]);
-        expect(piano.send).toHaveBeenCalledTimes(33);
+        expect(piano.send).toHaveBeenCalledTimes(80);
 
         // Refreshing with same connected device does not re-send MIDI reset
         piano.send.mockClear();

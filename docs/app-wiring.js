@@ -42,37 +42,57 @@ export function initWebMidi(coordinator, selector, notifyError = (msg) => alert(
         notifyError('Could not access your MIDI devices.');
     });
 }
+let midiLoadGeneration = 0;
 export function loadMidiFile(file, coordinator, recorder) {
+    const generation = ++midiLoadGeneration;
     info("Loading from: " + file.name);
     console.log("Loading from: ", file);
-    coordinator.reset();
     return loadMidi(file).then((events) => {
+        if (generation !== midiLoadGeneration) {
+            return;
+        }
         debug("File loaded", events);
+        coordinator.reset();
         recorder.setEvents(events);
         coordinator.updateUi();
     }).catch((error) => {
+        if (generation !== midiLoadGeneration) {
+            return;
+        }
         info("Failed loading from " + file.name + ": " + error);
         console.log(error);
     });
 }
 export function bindDomEvents(options) {
     const { coordinator, recorder, runtimeConfig } = options;
-    const openUrl = options.openUrl ?? ((url, target) => window.open(url, target));
+    const openUrl = options.openUrl ?? ((url, target, features) => window.open(url, target, features));
     const ebody = $('body');
     $(window).on('keydown', (ev) => coordinator.onKeyDown(ev.originalEvent));
     ebody.on("dragover", function (ev) {
         ev.preventDefault();
     });
     let clearCursorTimeout = null;
+    let cursorVisible = false;
+    let lastMouseWakelockMs = -Infinity;
+    const MOUSE_WAKELOCK_THROTTLE_MS = 30_000;
     ebody.on("mousemove", function (_ev) {
+        if (!cursorVisible) {
+            ebody.css('cursor', 'default');
+            cursorVisible = true;
+        }
         if (clearCursorTimeout !== null) {
             clearTimeout(clearCursorTimeout);
         }
-        ebody.css('cursor', 'default');
         clearCursorTimeout = setTimeout(() => {
             ebody.css('cursor', 'none');
+            cursorVisible = false;
+            clearCursorTimeout = null;
         }, 3000);
-        coordinator.extendWakelock();
+        const now = performance.now();
+        if (now - lastMouseWakelockMs >= MOUSE_WAKELOCK_THROTTLE_MS) {
+            lastMouseWakelockMs = now;
+            coordinator.extendWakelock();
+        }
     });
     ebody.on("drop", function (ev) {
         ev.preventDefault();
@@ -87,7 +107,10 @@ export function bindDomEvents(options) {
         });
     });
     $("#open_file").on("change", (ev) => {
-        const file = ev.target.files?.[0];
+        const input = ev.target;
+        const file = input.files?.[0];
+        // Reset value so selecting the same file again still fires the change event.
+        input.value = '';
         if (!file) {
             return; // canceled
         }
@@ -98,21 +121,21 @@ export function bindDomEvents(options) {
         coordinator.toggleFullScreen();
     });
     $('#source').on('click', (_ev) => {
-        openUrl("https://github.com/omakoto/mvv", "source");
+        openUrl("https://github.com/omakoto/mvv", "source", "noopener,noreferrer");
     });
     $('#help_close, #help_overlay').on('click', (_ev) => {
         coordinator.toggleHelpScreen();
     });
     $(document).on('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-            coordinator.extendWakelock();
+            if (!coordinator.isActive || coordinator.isActive()) {
+                coordinator.extendWakelock();
+            }
         }
     });
-    // Record last touch timestamp to distinguish touch taps from desktop mouse hovers for tooltips.
-    let lastTouchTime = 0;
-    document.addEventListener('touchstart', () => {
-        lastTouchTime = Date.now();
-    }, true);
+    $(window).on('resize', () => {
+        coordinator.onResize?.();
+    });
     $(window).on('beforeunload', (ev) => {
         if (!recorder.isDirty) {
             return;
@@ -126,19 +149,6 @@ export function bindDomEvents(options) {
     });
     $(window).on('load', () => {
         $('body').trigger('focus');
-        if (typeof $(document).tooltip === 'function') {
-            $(document).tooltip({
-                open: function (_event, ui) {
-                    if (Date.now() - lastTouchTime < 500) {
-                        setTimeout(function () {
-                            $(ui.tooltip).fadeOut('fast');
-                        }, 1000);
-                    }
-                },
-                show: { effect: "fade", duration: 100 },
-                hide: { effect: "fade", duration: 100 },
-            });
-        }
         if (runtimeConfig.lowPerfMode) {
             $('#bottom_mask').css('display', 'none');
             $('#bottom_mask_opaque').css('display', 'block');
@@ -146,6 +156,12 @@ export function bindDomEvents(options) {
     });
     $(window).on('pagehide', () => {
         coordinator.close();
+    });
+    $(window).on('pageshow', (ev) => {
+        const orig = ev.originalEvent;
+        if (orig?.persisted) {
+            coordinator.reopen?.();
+        }
     });
 }
 //# sourceMappingURL=app-wiring.js.map

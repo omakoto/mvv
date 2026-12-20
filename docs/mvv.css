@@ -341,6 +341,7 @@ canvas#roll2 {
     background-size: var(--icon-size);
 
     pointer-events: auto; /* Cancel parent's 'none' */
+    touch-action: none;   /* Allow horizontal pointer dragging on touchscreens */
 }
 
 #fps {
@@ -350,26 +351,36 @@ canvas#roll2 {
     display: none;
 }
 
-#status {
+#hud_overlay {
     position: fixed;
-    right: 2px;
+    right: 10px;
     top: 2px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    pointer-events: none;
+    z-index: 10;
+    max-width: calc(100vw - 20px);
+}
+
+#status {
     display: none;
     font-size: 12pt;
     font-weight: bold;
+    background-color: rgba(0, 0, 0, 0.7);
+    padding: 2px 6px;
 }
 
 /* Style for the note display span */
 #notes {
-    position: fixed;
     display: none;
-    right: 10px;
-    top: 24px;
     font-size: var(--note-font-size);
     color: var(--main-text-color);
     text-shadow: 1px 1px 2px black;
     background-color: rgba(0, 0, 0, 0.8);
     padding: 6px;
+    text-align: right;
 }
 
 /* recently pressed notes */
@@ -379,25 +390,35 @@ canvas#roll2 {
 }
 
 #chords {
-    position: fixed;
     display: none;
-    right: 10px;
-    top: 50px;
     font-size: var(--note-font-size);
     color: var(--main-text-color);
     text-shadow: 1px 1px 2px black;
     background-color: rgba(0, 0, 0, 0.8);
     padding: 6px;
+    text-align: right;
 }
 
-.popbox {
-    padding: 24px 0px 0px 0px;
-}
-
-.popbox_container {
+dialog.mvv-dialog {
+    border: none;
+    border-radius: 5px;
+    padding: 0;
+    background: #fff;
     color: #202020;
-    max-width: min(500px, 80%);
+    max-width: min(500px, 85vw);
+    width: fit-content;
     font-size: var(--dialog-font-size);
+    margin: 5vh auto auto auto;
+    overflow: auto;
+    max-height: 90vh;
+}
+
+dialog.mvv-dialog::backdrop {
+    background: rgba(60, 52, 66, 0.7);
+}
+
+.dialog_container {
+    padding: 18px;
 }
 
 #save_as_filename {
@@ -412,14 +433,11 @@ canvas#roll2 {
     width: 100%;
 }
 
-#confirm_box {
-}
-
 #confirm_text {
     margin: 0px 0px 8px 0px;
 }
 
-.popbox_buttons {
+.dialog_buttons {
     margin-top: 8pt;
     display: flex;
     justify-content: center;
@@ -548,8 +566,11 @@ kbd:active {
     align-items: center;
 }
 
-#metronome_box .popbox_container {
-    max-width: min(650px, 80%);
+#metronome_box.mvv-dialog {
+    max-width: min(650px, 90vw);
+}
+
+#metronome_box .dialog_container {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -610,26 +631,6 @@ kbd:active {
 #midi_output_select {
     margin: 0 4px;
     font-size: var(--dialog-font-size);
-}
-
-/* what's this??
-element.style {
-    top: 242.195px;
-    left: 143.678px;
-}*/
-
-/* for tooltip styling */
-.ui-widget.ui-widget-content {
-    border: 1px solid #d3d3d3;
-}
-body .ui-tooltip {
-    border-width: 2px;
-}
-
-.ui-widget-shadow {
-    /* Remove the shadow from the tooltip */
-    box-shadow: none;
-    -webkit-box-shadow: none;
 }
 
 #metronome_auto_tempo {

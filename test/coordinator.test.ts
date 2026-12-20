@@ -237,20 +237,52 @@ describe('Coordinator', () => {
         c.close();
     });
 
-    it('refreshes held note names when sharp/flat mode changes or 50ms highlight expires', () => {
+    it('refreshes held note names when sharp/flat mode changes and keeps highlight until pressed set changes (R2)', () => {
         coordinator.onMidiMessage(new MidiEvent(100, [0x90, 61, 100])); // C#4
         expect($('#notes').html()).toContain('C#4');
         expect($('#notes').html()).toContain('notes_highlight');
 
-        // Switch to flat while C#4 is still held -> updates immediately to Db4
+        // Advance past 50ms highlight window with the same held set -> highlight stays cached (R2)
+        nowMs += 100;
+        coordinator.updateNoteInformation();
+        expect($('#notes').html()).toContain('C#4');
+        expect($('#notes').html()).toContain('notes_highlight');
+
+        // Switch to flat while C#4 is still held -> updates immediately to Db4 and clears stale highlight
         coordinator.setSharpMode(false);
         coordinator.updateUi();
         expect($('#notes').html()).toContain('Db4');
-
-        // Advance past 50ms highlight window -> highlight class clears on next update
-        nowMs += 100;
-        coordinator.updateNoteInformation();
         expect($('#notes').html()).not.toContain('notes_highlight');
+
+        // Pressing a new note refreshes the held set and highlights only the new note
+        coordinator.onMidiMessage(new MidiEvent(200, [0x90, 64, 100])); // E4
+        expect($('#notes').html()).toContain('Db4');
+        expect($('#notes').html()).toContain('<span class="notes_highlight">E4</span>');
+    });
+
+    it('blocks global shortcuts when a <dialog open> is open or target is an input/select/textarea (H1.4)', () => {
+        const key = (code: string, extra: Partial<KeyboardEventInit> = {}) =>
+            new KeyboardEvent('keydown', { code, cancelable: true, bubbles: true, ...extra });
+
+        const beforeSharp = coordinator.isSharpMode;
+
+        // Open dialog blocks global shortcuts
+        const dialog = document.getElementById('confirm_box') as HTMLDialogElement;
+        dialog.setAttribute('open', '');
+        coordinator.onKeyDown(key('Digit2'));
+        expect(coordinator.isSharpMode).toBe(beforeSharp);
+        dialog.removeAttribute('open');
+
+        // Input, textarea, select targets block global shortcuts
+        for (const tag of ['input', 'textarea', 'select']) {
+            const el = document.createElement(tag);
+            document.body.appendChild(el);
+            const ev = key('Digit2');
+            el.dispatchEvent(ev);
+            coordinator.onKeyDown(ev);
+            expect(coordinator.isSharpMode).toBe(beforeSharp);
+            el.remove();
+        }
     });
 
     it('filters active sensing/clock, normalizes V25 knobs, records, and renders note & chord HTML', () => {
@@ -376,12 +408,47 @@ describe('Coordinator', () => {
         vi.advanceTimersByTime(WAKE_LOCK_MILLIS);
         expect(release).toHaveBeenCalledTimes(1);
 
-        // close() releases active wake lock
+        // close() releases active wake lock and prevents acquiring new locks until reopen() (R5)
         const p3 = coordinator.extendWakelock();
         resolveLock({ release, addEventListener });
         await p3;
         coordinator.close();
         expect(release).toHaveBeenCalledTimes(2);
+
+        const reqSpy = (navigator as any).wakeLock.request as ReturnType<typeof vi.fn>;
+        const callsAfterClose = reqSpy.mock.calls.length;
+        await coordinator.extendWakelock();
+        expect(reqSpy).toHaveBeenCalledTimes(callsAfterClose);
+
+        coordinator.reopen();
+        const p4 = coordinator.extendWakelock();
+        resolveLock({ release, addEventListener });
+        await p4;
+        expect(reqSpy).toHaveBeenCalledTimes(callsAfterClose + 1);
+    });
+
+    it('defers initial frame via requestAnimationFrame and resets FPS counters across stop/start (M1.2, M1.3, R6)', () => {
+        const drawSpy = vi.spyOn(renderer, 'onDraw');
+        coordinator.startAnimationLoop();
+        expect(coordinator.isAnimating).toBe(true);
+        // Deferred: first frame has NOT rendered synchronously yet
+        expect(drawSpy).not.toHaveBeenCalled();
+        expect(rafCallbacks).toHaveLength(1);
+
+        // Execute first frame; forceRequest keeps loop alive for one more frame
+        nowMs = 1100;
+        rafCallbacks[0]!(nowMs);
+        expect(drawSpy).toHaveBeenCalledTimes(1);
+        expect(rafCallbacks).toHaveLength(2);
+
+        // Stop and restart resets FPS counters to 0/0 - 0 when next measurement window arrives
+        coordinator.stopAnimationLoop();
+        expect($('#fps').text()).toBe('Animation stopped');
+
+        coordinator.startAnimationLoop();
+        nowMs += 1500;
+        rafCallbacks[2]!(nowMs);
+        expect($('#fps').text()).toBe('1/1 - 0');
     });
 
     it('steps RAF loop, auto-stops when idle, and handles repeat/rewind/trim/replay shortcuts', () => {
@@ -394,8 +461,13 @@ describe('Coordinator', () => {
         expect(coordinator.isAnimating).toBe(true);
         expect(rafCallbacks).toHaveLength(1);
 
-        // Next RAF frame (past FPS_TO_MILLIS) sees needsAnimation === false -> stops loop
+        // First deferred RAF frame runs with forceRequest=true and queues the second frame
         rafCallbacks[0]!(1050);
+        expect(coordinator.isAnimating).toBe(true);
+        expect(rafCallbacks).toHaveLength(2);
+
+        // Second RAF frame sees needsAnimation === false -> stops loop
+        rafCallbacks[1]!(1066);
         expect(coordinator.isAnimating).toBe(false);
 
         // Key repeat is ignored for non-repeating shortcuts like Digit2
@@ -418,12 +490,12 @@ describe('Coordinator', () => {
         coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'ArrowLeft', repeat: true, cancelable: true }));
         expect(adjustSpy).not.toHaveBeenCalled();
 
-        // Seek forward and trim via KeyX
+        // Seek forward and trim via KeyX (orphan NoteOff after trim point is dropped per H2.3)
         coordinator.moveToTime(2000);
         confirmBoxMock.show.mockClear();
         coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'KeyX', cancelable: true }));
         expect(confirmBoxMock.show).toHaveBeenCalledWith('Trim recording before current position?', expect.any(Function));
-        expect(recorder.getEvents()).toHaveLength(1);
+        expect(recorder.getEvents()).toHaveLength(0);
     });
 
     it('opens metronome dialog when stopped and saves options + starts metronome on OK', () => {

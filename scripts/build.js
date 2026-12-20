@@ -1,4 +1,4 @@
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -6,33 +6,46 @@ const rootDir = path.resolve(__dirname, '..');
 
 // Helper to resolve paths from root
 const fromRoot = (...args) => path.join(rootDir, ...args);
+const notBackupFile = (src) => !src.endsWith('~');
 
 console.log('Building MVV...');
 
 try {
-  // 1. Clean up temporary files
-  const resDir = fromRoot('src', 'res');
-  if (fs.existsSync(resDir)) {
-    const files = fs.readdirSync(resDir);
-    for (const file of files) {
-      if (file.endsWith('~')) {
-        fs.unlinkSync(path.join(resDir, file));
-      }
-    }
-  }
-
-  // 2. Recreate docs directory
+  // 1. Recreate docs directory
   const docsDir = fromRoot('docs');
   fs.rmSync(docsDir, { recursive: true, force: true });
   fs.mkdirSync(docsDir, { recursive: true });
   fs.mkdirSync(fromRoot('docs', 'res'), { recursive: true });
   fs.mkdirSync(fromRoot('docs', 'src'), { recursive: true });
 
-  // 3. Compile TypeScript
+  // 2. Compile TypeScript and typecheck tests using the project-local tsc binary
+  const tscBin = fromRoot('node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+  if (!fs.existsSync(tscBin)) {
+    throw new Error(`Local TypeScript compiler not found at ${tscBin}. Run "npm ci" first.`);
+  }
   console.log('Running TypeScript compiler (tsc)...');
-  execSync('npx tsc', { stdio: 'inherit', cwd: rootDir });
+  execFileSync(tscBin, [], { stdio: 'inherit', cwd: rootDir });
 
-  // 4. Copy static assets and library files
+  // Verify compiled browser modules emit pure ESM with explicit .js extensions on relative imports.
+  const compiledJsFiles = fs.readdirSync(docsDir).filter((f) => f.endsWith('.js'));
+  for (const file of compiledJsFiles) {
+    const content = fs.readFileSync(fromRoot('docs', file), 'utf-8');
+    if (content.includes('Object.defineProperty(exports, "__esModule"')) {
+      throw new Error(`Compiled file docs/${file} emitted CommonJS instead of ES module syntax.`);
+    }
+    const importRegex = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
+    let match;
+    while ((match = importRegex.exec(content)) !== null) {
+      if (!match[1].endsWith('.js')) {
+        throw new Error(`Relative import "${match[1]}" in docs/${file} is missing a .js extension.`);
+      }
+    }
+  }
+
+  console.log('Typechecking test suite (tsc -p tsconfig.test.json)...');
+  execFileSync(tscBin, ['-p', 'tsconfig.test.json'], { stdio: 'inherit', cwd: rootDir });
+
+  // 3. Copy static assets and library files
   console.log('Copying static assets...');
 
   // Copy LICENSE
@@ -41,21 +54,15 @@ try {
   // Copy HTML and CSS files from src/
   const srcFiles = fs.readdirSync(fromRoot('src'));
   for (const file of srcFiles) {
-    if (file.endsWith('.html') || file.endsWith('.css')) {
+    if ((file.endsWith('.html') || file.endsWith('.css')) && notBackupFile(file)) {
       fs.cpSync(fromRoot('src', file), fromRoot('docs', file), { force: true });
     }
   }
 
-  // Copy popbox
-  const popboxSrc = fromRoot('src', 'popbox');
-  if (fs.existsSync(popboxSrc)) {
-    fs.cpSync(popboxSrc, fromRoot('docs', 'popbox'), { recursive: true, force: true });
-  }
-
-  // Copy res
+  // Copy res (filtering out editor backup files without mutating src/res/)
   const resSrc = fromRoot('src', 'res');
   if (fs.existsSync(resSrc)) {
-    fs.cpSync(resSrc, fromRoot('docs', 'res'), { recursive: true, force: true });
+    fs.cpSync(resSrc, fromRoot('docs', 'res'), { recursive: true, force: true, filter: notBackupFile });
   }
 
   // Copy js/* files to docs/
@@ -63,9 +70,18 @@ try {
   if (fs.existsSync(jsDir)) {
     const jsFiles = fs.readdirSync(jsDir);
     for (const file of jsFiles) {
-      fs.cpSync(path.join(jsDir, file), fromRoot('docs', file), { recursive: true, force: true });
+      if (notBackupFile(file)) {
+        fs.cpSync(path.join(jsDir, file), fromRoot('docs', file), { recursive: true, force: true, filter: notBackupFile });
+      }
     }
   }
+
+  // Copy locally installed jQuery for offline support (eliminating CDN dependency)
+  const jqueryMinPath = fromRoot('node_modules', 'jquery', 'dist', 'jquery.min.js');
+  if (!fs.existsSync(jqueryMinPath)) {
+    throw new Error(`jQuery bundle not found at ${jqueryMinPath}. Run "npm ci" first.`);
+  }
+  fs.cpSync(jqueryMinPath, fromRoot('docs', 'jquery.min.js'), { force: true });
 
   // Copy source .ts files to docs/src/ and rewrite source maps to resolve under docs/ web root
   for (const file of srcFiles) {

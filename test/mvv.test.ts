@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { bindDomEvents, initWebMidi, loadMidiFile, setupMidiAccess } from '../src/app-wiring.js';
 import { SmfWriter } from '../src/smf.js';
-import { setupMvvDom } from './helpers/dom-setup.js';
+import { installMockCanvasContexts, setupMvvDom } from './helpers/dom-setup.js';
 
 describe('app-wiring', () => {
     const originalRequestMIDIAccess = (navigator as any).requestMIDIAccess;
@@ -91,16 +91,45 @@ describe('app-wiring', () => {
             expect(recorder.setEvents).toHaveBeenCalledTimes(1);
             expect(coordinator.updateUi).toHaveBeenCalledTimes(1);
 
-            // Corrupt file reports status message without throwing
+            // Corrupt file reports status message without throwing and does NOT call coordinator.reset() (M5.2)
+            coordinator.reset.mockClear();
             vi.spyOn(console, 'error').mockImplementation(() => {});
             const badFile = new File([new Uint8Array([1, 2, 3])], 'broken.mid');
             await loadMidiFile(badFile, coordinator, recorder);
             expect($('#status').text()).toContain('Failed loading from broken.mid');
+            expect(coordinator.reset).not.toHaveBeenCalled();
+        });
+
+        it('ignores stale concurrent loadMidiFile completions via generation counter (M5.2)', async () => {
+            const wr1 = new SmfWriter();
+            wr1.writeMessage(0, [0x90, 60, 100]);
+            const wr2 = new SmfWriter();
+            wr2.writeMessage(0, [0x90, 72, 100]);
+            const file1 = new File([wr1.getBytes()], 'first.mid');
+            const file2 = new File([wr2.getBytes()], 'second.mid');
+
+            let resolveFirst!: (buf: ArrayBuffer) => void;
+            vi.spyOn(file1, 'arrayBuffer').mockImplementationOnce(
+                () => new Promise<ArrayBuffer>((res) => { resolveFirst = res; })
+            );
+
+            const coordinator = { reset: vi.fn(), updateUi: vi.fn() };
+            const recorder = { setEvents: vi.fn() };
+
+            const p1 = loadMidiFile(file1, coordinator, recorder);
+            const p2 = loadMidiFile(file2, coordinator, recorder);
+            await p2;
+            expect(recorder.setEvents).toHaveBeenCalledTimes(1);
+
+            resolveFirst(wr1.getBytes().buffer as ArrayBuffer);
+            await p1;
+            // Stale first load must NOT overwrite the second load
+            expect(recorder.setEvents).toHaveBeenCalledTimes(1);
         });
     });
 
     describe('bindDomEvents', () => {
-        it('wires load focus, low-perf mask, beforeunload dirty guard, pagehide, drop, and clicks', () => {
+        it('wires load focus, low-perf mask, beforeunload dirty guard, pagehide, pageshow, resize, file reset, drop, and clicks', () => {
             vi.useFakeTimers();
             const coordinator = {
                 onMidiMessage: vi.fn(),
@@ -112,6 +141,8 @@ describe('app-wiring', () => {
                 toggleFullScreen: vi.fn(),
                 toggleHelpScreen: vi.fn(),
                 close: vi.fn(),
+                reopen: vi.fn(),
+                onResize: vi.fn(),
             };
             const recorder = { isDirty: false, setEvents: vi.fn() };
             const openUrl = vi.fn();
@@ -143,9 +174,21 @@ describe('app-wiring', () => {
             expect(dirtyOrig.preventDefault).toHaveBeenCalledTimes(1);
             expect(dirtyOrig.returnValue).toBe('');
 
-            // pagehide closes coordinator
+            // pagehide closes coordinator; pageshow (persisted: true) reopens it (R5)
             $(window).trigger('pagehide');
             expect(coordinator.close).toHaveBeenCalledTimes(1);
+            $(window).trigger($.Event('pageshow', { originalEvent: { persisted: true } }));
+            expect(coordinator.reopen).toHaveBeenCalledTimes(1);
+
+            // resize calls coordinator.onResize()
+            $(window).trigger('resize');
+            expect(coordinator.onResize).toHaveBeenCalledTimes(1);
+
+            // #open_file change clears input.value so re-selecting the same file works (M5.1)
+            const fileInput = document.getElementById('open_file') as HTMLInputElement;
+            Object.defineProperty(fileInput, 'value', { writable: true, configurable: true, value: 'C:\\fake\\song.mid' });
+            $('#open_file').trigger('change');
+            expect(fileInput.value).toBe('');
 
             // Non-file drop is ignored safely
             const emptyDrop = $.Event('drop', {
@@ -154,12 +197,12 @@ describe('app-wiring', () => {
             $('body').trigger(emptyDrop);
             expect(coordinator.withOverwriteConfirm).not.toHaveBeenCalled();
 
-            // Click handlers
+            // Click handlers (openUrl includes noopener,noreferrer per M6.3)
             $('#fullscreen').trigger('click');
             $('#source').trigger('click');
             $('#help_close').trigger('click');
             expect(coordinator.toggleFullScreen).toHaveBeenCalledTimes(1);
-            expect(openUrl).toHaveBeenCalledWith('https://github.com/omakoto/mvv', 'source');
+            expect(openUrl).toHaveBeenCalledWith('https://github.com/omakoto/mvv', 'source', 'noopener,noreferrer');
             expect(coordinator.toggleHelpScreen).toHaveBeenCalledTimes(1);
 
             // Mousemove shows cursor then hides after 3s
@@ -168,6 +211,24 @@ describe('app-wiring', () => {
             expect(coordinator.extendWakelock).toHaveBeenCalledTimes(1);
             vi.advanceTimersByTime(3000);
             expect($('body').css('cursor')).toBe('none');
+        });
+    });
+
+    describe('mvv composition root (T2)', () => {
+        it('imports src/mvv.ts cleanly and wires core exports', async () => {
+            installMockCanvasContexts();
+            vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
+            (navigator as any).requestMIDIAccess = vi.fn().mockResolvedValue({
+                inputs: new Map(),
+                outputs: new Map(),
+                onstatechange: null,
+            });
+            const mvv = await import('../src/mvv.js');
+            expect(mvv.coordinator).toBeDefined();
+            expect(mvv.renderer).toBeDefined();
+            expect(mvv.recorder).toBeDefined();
+            expect(mvv.controls).toBeDefined();
+            mvv.coordinator.close();
         });
     });
 });

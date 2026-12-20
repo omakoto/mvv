@@ -5,11 +5,12 @@
  */
 'use strict';
 var _a;
-import { DEFAULT_PLAY_SPEED_INDEX, FPS_TO_MILLIS, ROLL_SCROLL_SPEED_COUNT, WAKE_LOCK_MILLIS, getCappedPlayIndex, getNextPlaySpeedIndex, getNextScrollSpeedIndex, getPlaySpeedFactor, getScrollSpeedPx, int, } from './config.js';
+import { DEFAULT_PLAY_SPEED_INDEX, ROLL_SCROLL_SPEED_COUNT, WAKE_LOCK_MILLIS, getCappedPlayIndex, getNextPlaySpeedIndex, getNextScrollSpeedIndex, getPlaySpeedFactor, getScrollSpeedPx, int, } from './config.js';
 import { getNoteFullName, analyzeChord } from './chords.js';
 import { DEBUG, debug, info, toggleDebug } from './util.js';
 import { MetronomeOptions } from './metronome.js';
 import { RecorderState } from './recorder.js';
+import { DialogBase } from './dialogs.js';
 function createDefaultMetronomeOptions() {
     const opts = new MetronomeOptions();
     opts.bpm = 120;
@@ -154,6 +155,17 @@ export class Coordinator {
     }
     onKeyDown(ev) {
         debug("onKeyDown", ev.timeStamp, ev.code, ev);
+        // Block all global shortcuts while a modal dialog is open or an input control has focus.
+        if (DialogBase.isAnyOpen()) {
+            return;
+        }
+        const target = ev.target;
+        if (target && (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)) {
+            return;
+        }
         // Always allow '?' and 'Escape' to control the help screen.
         if (ev.key === '?') {
             if (ev.repeat)
@@ -694,8 +706,8 @@ export class Coordinator {
             }
         }
     }
-    onDraw(time) {
-        this.#renderer.onDraw(time);
+    onDraw(time, deltaMs) {
+        this.#renderer.onDraw(time, deltaMs);
         this.#midiRenderingStatus.afterDraw(time);
         this.#updateFps();
     }
@@ -714,10 +726,10 @@ export class Coordinator {
         }
         this.#updateNoteInformationNoteNamesShown = true;
         const notes = this.#midiRenderingStatus.getPressedNotes();
-        // Include sharp/flat mode and recent-highlight state in the cache key so toggling
-        // notation or expiring the 50ms highlight refreshes held notes immediately.
+        // Include sharp/flat mode in the cache key so toggling notation refreshes held notes
+        // immediately, while keeping newly struck notes highlighted until the held set changes.
         const cacheKey = `${this.#useSharp ? 1 : 0}|` + notes
-            .map((n) => `${n.note}:${(time - n.onTime) <= 50 ? 1 : 0}`)
+            .map((n) => `${n.note}`)
             .join(',');
         if (cacheKey === this.#updateNoteInformationCacheKey) {
             return;
@@ -767,6 +779,7 @@ export class Coordinator {
     }
     #animating = false;
     #animationFrameId = null;
+    #lastFrameTime = null;
     get isAnimating() {
         return this.#animating;
     }
@@ -779,37 +792,39 @@ export class Coordinator {
         }
         console.log("Animation started");
         this.#animating = true;
+        this.#flips = 0;
+        this.#frames = 0;
+        this.#playbackTicks = 0;
+        this.#lastFrameTime = null;
         this.#nextFpsMeasureSecond = this.#now() + 1000;
         this.#updateFps();
-        let nextFlip = -1;
-        const loop = (time, forceRequest) => {
+        const loop = (forceRequest) => {
+            if (!this.#animating) {
+                return;
+            }
+            const now = this.#now();
+            const rawDelta = this.#lastFrameTime === null ? (1000 / 60) : (now - this.#lastFrameTime);
+            const deltaMs = Math.max(0, Math.min(rawDelta, 100));
+            this.#lastFrameTime = now;
             this.#frames++;
-            let requestNext = false;
-            if (time < nextFlip) {
-                requestNext = true;
-            }
-            else {
-                nextFlip = time + FPS_TO_MILLIS;
-                this.#flips++;
-                this.onDraw(time);
-                this.#renderer.flip();
-                // Update note info every frame because SHORTEST_NOTE_LENGTH compensation
-                // can expire on a later draw tick; internal caching keeps steady frames cheap.
-                this.updateNoteInformation();
-                const needsAnimation = this.#renderer.needsAnimation() ||
-                    this.#recorder.isPlaying || this.#midiRenderingStatus.needsAnimation();
-                if (forceRequest || needsAnimation) {
-                    requestNext = true;
-                }
-            }
-            if (requestNext) {
-                this.#animationFrameId = requestAnimationFrame((t) => loop(t, false));
+            this.#flips++;
+            this.onDraw(now, deltaMs);
+            this.#renderer.flip();
+            // Update note info every frame because SHORTEST_NOTE_LENGTH compensation
+            // can expire on a later draw tick; internal caching keeps steady frames cheap.
+            this.updateNoteInformation();
+            const needsAnimation = this.#renderer.needsAnimation() ||
+                this.#recorder.isPlaying || this.#midiRenderingStatus.needsAnimation();
+            if (forceRequest || needsAnimation) {
+                this.#animationFrameId = requestAnimationFrame(() => loop(false));
             }
             else {
                 this.stopAnimationLoop();
             }
         };
-        loop(this.#now(), true);
+        // Defer the first frame to the next animation frame so simultaneous MIDI notes
+        // arriving in the same event-loop turn are batched into a single visual tick.
+        this.#animationFrameId = requestAnimationFrame(() => loop(true));
     }
     stopAnimationLoop() {
         if (this.#animating) {
@@ -818,9 +833,20 @@ export class Coordinator {
                 this.#animationFrameId = null;
             }
             this.#animating = false;
+            this.#lastFrameTime = null;
+            this.#flips = 0;
+            this.#frames = 0;
+            this.#playbackTicks = 0;
             console.log("Animation stopped");
             this.#updateFps();
         }
+    }
+    onResize() {
+        this.#renderer.resize();
+        this.startAnimationLoop();
+    }
+    isActive() {
+        return this.#animating || this.#recorder.isPlaying || this.#recorder.isRecording || this.#metronome.isPlaying;
     }
     onPlaybackTimer() {
         this.#playbackTicks++;
@@ -892,6 +918,9 @@ export class Coordinator {
                 this.#wakelockRequesting = false;
             }
         }
+    }
+    reopen() {
+        this.#closed = false;
     }
     close() {
         this.#closed = true;

@@ -6,32 +6,80 @@
 'use strict';
 import { info, getCurrentTime } from './util.js';
 function refocusBody() {
-    setTimeout(() => $('body').focus(), 0);
+    setTimeout(() => $('body').trigger('focus'), 0);
 }
-const defaultPopboxFactory = (options) => new Popbox(options);
 export class DialogBase {
-    _box = null;
     _id;
-    _createPopbox;
-    constructor(id, createPopbox = defaultPopboxFactory) {
-        this._id = id;
-        this._createPopbox = createPopbox;
-        $(`#${id}`).on('popbox_closing', (_ev) => {
-            refocusBody();
-        });
+    _dialogEl;
+    static isAnyOpen() {
+        return typeof document !== 'undefined' && document.querySelector('dialog[open]') !== null;
     }
-    _getOrCreatePopbox() {
-        if (!this._box) {
-            this._box = this._createPopbox({
-                blur: true,
-                overlay: true,
+    constructor(id) {
+        this._id = id;
+        this._dialogEl = document.getElementById(id);
+        if (this._dialogEl) {
+            this._dialogEl.addEventListener('close', () => {
+                this._onClosed();
+            });
+            // Clicking directly on the <dialog> backdrop (outside .dialog_container) closes it.
+            this._dialogEl.addEventListener('click', (ev) => {
+                if (ev.target === this._dialogEl) {
+                    this._closeDialog();
+                }
             });
         }
-        return this._box;
+    }
+    get isOpen() {
+        return Boolean(this._dialogEl?.hasAttribute('open'));
+    }
+    _onClosed() {
+        refocusBody();
+    }
+    _openDialog() {
+        const el = this._dialogEl;
+        if (!el) {
+            return;
+        }
+        // Close any other open MVV modal before opening this one.
+        document.querySelectorAll('dialog.mvv-dialog[open]').forEach((other) => {
+            if (other !== el) {
+                if (typeof other.close === 'function') {
+                    other.close();
+                }
+                else {
+                    other.removeAttribute('open');
+                }
+            }
+        });
+        if (!el.hasAttribute('open')) {
+            if (typeof el.showModal === 'function') {
+                el.showModal();
+            }
+            else {
+                el.setAttribute('open', '');
+            }
+        }
+    }
+    _closeDialog() {
+        const el = this._dialogEl;
+        if (!el || !el.hasAttribute('open')) {
+            return;
+        }
+        if (typeof el.close === 'function') {
+            el.close();
+        }
+        else {
+            el.removeAttribute('open');
+            this._onClosed();
+        }
     }
     _handleKeyDown(ev, okId, cancelId) {
         ev.stopPropagation();
         if (ev.code === 'Enter') {
+            const targetTag = ev.target?.tagName;
+            if (targetTag === 'BUTTON') {
+                return;
+            }
             $(`#${okId}`).trigger('click');
             ev.preventDefault();
         }
@@ -44,24 +92,21 @@ export class DialogBase {
 export class SaveAsBox extends DialogBase {
     #recorder;
     #getCurrentTime;
-    constructor(recorder, createPopbox = defaultPopboxFactory, getTime = getCurrentTime) {
-        super('save_as_box', createPopbox);
+    constructor(recorder, getTime = getCurrentTime) {
+        super('save_as_box');
         this.#recorder = recorder;
         this.#getCurrentTime = getTime;
         $("#save_as_box").on('keydown', (ev) => {
             this._handleKeyDown(ev, 'save', 'save_as_cancel');
         });
         $("#save").on('click', (ev) => {
-            if (this._box) {
-                this._box.clear();
-            }
-            this.doDownload();
             ev.preventDefault();
+            if (this.doDownload()) {
+                this._closeDialog();
+            }
         });
         $("#save_as_cancel").on('click', (ev) => {
-            if (this._box) {
-                this._box.clear();
-            }
+            this._closeDialog();
             ev.preventDefault();
         });
     }
@@ -72,23 +117,27 @@ export class SaveAsBox extends DialogBase {
         }
         const filename = "mvv-" + this.#getCurrentTime();
         $('#save_as_filename').val(filename);
-        this._getOrCreatePopbox().open('save_as_box');
-        $('#save_as_filename').focus();
+        this._openDialog();
+        $('#save_as_filename').trigger('focus');
     }
     doDownload() {
-        let filename = $('#save_as_filename').val();
+        let filename = ($('#save_as_filename').val() ?? '').trim();
         if (!filename) {
             info("Empty filename");
-            return;
+            $('#save_as_filename').trigger('focus');
+            return false;
         }
-        filename += ".mid";
+        if (!/\.midi?$/i.test(filename)) {
+            filename += ".mid";
+        }
         this.#recorder.download(filename);
         info("Saved as " + filename);
+        return true;
     }
 }
 export class ConfirmBox extends DialogBase {
-    constructor(createPopbox = defaultPopboxFactory) {
-        super('confirm_box', createPopbox);
+    constructor() {
+        super('confirm_box');
         $("#confirm_box").on('keydown', (ev) => {
             this._handleKeyDown(ev, 'confirm_ok', 'confirm_cancel');
         });
@@ -97,9 +146,7 @@ export class ConfirmBox extends DialogBase {
         $('#confirm_text').text(text);
         $("#confirm_ok").off('click').on('click', (ev) => {
             console.log("ok");
-            if (this._box) {
-                this._box.clear();
-            }
+            this._closeDialog();
             ev.preventDefault();
             if (okayCallback) {
                 okayCallback();
@@ -107,21 +154,19 @@ export class ConfirmBox extends DialogBase {
         });
         $("#confirm_cancel").off('click').on('click', (ev) => {
             console.log("canceled");
-            if (this._box) {
-                this._box.clear();
-            }
+            this._closeDialog();
             ev.preventDefault();
         });
-        this._getOrCreatePopbox().open('confirm_box');
-        $('#confirm_box').attr('tabindex', -1).focus();
+        this._openDialog();
+        $('#confirm_box').attr('tabindex', -1).trigger('focus');
     }
 }
 export class MetronomeBox extends DialogBase {
     focusedInput = null;
     metronomeTapLastTime = 0;
     #now;
-    constructor(createPopbox = defaultPopboxFactory, now = () => performance.now()) {
-        super('metronome_box', createPopbox);
+    constructor(now = () => performance.now()) {
+        super('metronome_box');
         this.#now = now;
         const handleKeyDown = (ev) => {
             if (!this.focusedInput) {
@@ -162,39 +207,37 @@ export class MetronomeBox extends DialogBase {
             $(ev.target).select();
         });
         $("#metronome_keypad .keypad_key").on('click', (ev) => {
-            if (!this.focusedInput) {
+            if (!this.focusedInput || this.focusedInput.prop('disabled')) {
                 return;
             }
             const inputEl = this.focusedInput[0];
             const key = $(ev.target).text();
             let val = inputEl.value;
-            const selectionStart = inputEl.selectionStart || 0;
-            const selectionEnd = inputEl.selectionEnd || 0;
+            const selectionStart = inputEl.selectionStart ?? val.length;
+            const selectionEnd = inputEl.selectionEnd ?? val.length;
             const anythingSelected = (selectionStart !== selectionEnd);
+            let newCursorPos = selectionStart;
             if (key === 'BS') {
-                if (!anythingSelected) {
-                    val = val.slice(0, -1);
+                if (anythingSelected) {
+                    val = val.slice(0, selectionStart) + val.slice(selectionEnd);
+                    newCursorPos = selectionStart;
                 }
-                else {
-                    val = "";
+                else if (selectionStart > 0) {
+                    val = val.slice(0, selectionStart - 1) + val.slice(selectionStart);
+                    newCursorPos = selectionStart - 1;
                 }
             }
             else {
-                if (!anythingSelected) {
-                    val = val + key;
-                }
-                else {
-                    val = key;
-                }
+                val = val.slice(0, selectionStart) + key + val.slice(selectionEnd);
+                newCursorPos = selectionStart + key.length;
             }
             inputEl.value = val;
-            const newCursorPos = val.length;
             if (typeof inputEl.setSelectionRange === 'function') {
                 inputEl.setSelectionRange(newCursorPos, newCursorPos);
             }
         });
         $("#metronome_adj_keys .adj_key").on('click', (ev) => {
-            if (!this.focusedInput) {
+            if (!this.focusedInput || this.focusedInput.prop('disabled')) {
                 return;
             }
             const inputEl = this.focusedInput[0];
@@ -245,12 +288,10 @@ export class MetronomeBox extends DialogBase {
             }
             this.metronomeTapLastTime = now;
         });
-        $(`#${this._id}`).on('popbox_closing', (_ev) => {
-            this.metronomeTapLastTime = 0;
-        });
-        $('#metronome_auto_tempo input[type="checkbox"], #metronome_auto_tempo input[type="radio"], #metronome_auto_tempo label').on('click', (ev) => {
-            ev.stopPropagation();
-        });
+    }
+    _onClosed() {
+        this.metronomeTapLastTime = 0;
+        super._onClosed();
     }
     #updateEnablement() {
         const setupTempoChangeSection = (type) => {
@@ -259,6 +300,9 @@ export class MetronomeBox extends DialogBase {
             const updateState = () => {
                 const isEnabled = enabledCheckbox.is(':checked');
                 fieldset.find('input').not(enabledCheckbox).prop('disabled', !isEnabled);
+                if (!isEnabled && this.focusedInput && this.focusedInput.prop('disabled')) {
+                    this.focusedInput = null;
+                }
             };
             enabledCheckbox.off('change').on('change', updateState);
             updateState();
@@ -337,6 +381,11 @@ export class MetronomeBox extends DialogBase {
                 const itMax = check($('#increase_tempo_max'), -1);
                 if (itMax === null)
                     return;
+                if (itMax <= bpm) {
+                    info("Max BPM must be greater than initial BPM");
+                    $('#increase_tempo_max').trigger('focus');
+                    return;
+                }
                 opts.increaseBpm = itBpm;
                 opts.increaseMaxBpm = itMax;
                 opts.increaseAfterBars = 0;
@@ -359,6 +408,11 @@ export class MetronomeBox extends DialogBase {
                 const dtMin = check($('#decrease_tempo_min'), -1);
                 if (dtMin === null)
                     return;
+                if (dtMin >= bpm) {
+                    info("Min BPM must be less than initial BPM");
+                    $('#decrease_tempo_min').trigger('focus');
+                    return;
+                }
                 opts.decreaseBpm = dtBpm;
                 opts.decreaseMinBpm = dtMin;
                 opts.decreaseAfterBars = 0;
@@ -370,28 +424,24 @@ export class MetronomeBox extends DialogBase {
                     opts.decreaseAfterSeconds = dtAfter;
                 }
             }
-            if (this._box) {
-                this._box.clear();
-            }
+            this._closeDialog();
             if (okayCallback) {
                 okayCallback(opts);
             }
         });
         $("#metronome_cancel").off('click').on('click', (ev) => {
-            if (this._box) {
-                this._box.clear();
-            }
+            this._closeDialog();
             ev.preventDefault();
         });
-        this._getOrCreatePopbox().open('metronome_box');
-        $('#metronome_bpm').focus();
+        this._openDialog();
+        $('#metronome_bpm').trigger('focus');
     }
 }
 export class MidiOutputBox extends DialogBase {
     #selector;
     #outputManager;
-    constructor(selector, outputManager, createPopbox = defaultPopboxFactory) {
-        super('midi_output_box', createPopbox);
+    constructor(selector, outputManager) {
+        super('midi_output_box');
         this.#selector = selector;
         this.#outputManager = outputManager;
         $("#midi_output_box").on('keydown', (ev) => {
@@ -400,15 +450,11 @@ export class MidiOutputBox extends DialogBase {
         $("#midi_output_ok").on('click', (ev) => {
             const selectedDevice = $('#midi_output_select').val();
             this.#selector.selectDevice(selectedDevice);
-            if (this._box) {
-                this._box.clear();
-            }
+            this._closeDialog();
             ev.preventDefault();
         });
         $("#midi_output_cancel").on('click', (ev) => {
-            if (this._box) {
-                this._box.clear();
-            }
+            this._closeDialog();
             ev.preventDefault();
         });
     }
@@ -424,8 +470,8 @@ export class MidiOutputBox extends DialogBase {
             }
             select.append(option);
         }
-        this._getOrCreatePopbox().open('midi_output_box');
-        select.focus();
+        this._openDialog();
+        select.trigger('focus');
     }
 }
 //# sourceMappingURL=dialogs.js.map

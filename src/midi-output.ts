@@ -34,21 +34,33 @@ export class MidiOutputManager {
         if (!this.#device) {
             return;
         }
-        if (this.#device.clear) {
-            this.#device.clear(); // Chrome doesn't support it yet.
+        try {
+            if (this.#device.clear) {
+                this.#device.clear(); // Chrome doesn't support it yet.
+            }
+            // Send per-channel non-destructive reset messages instead of 0xFF System Reset,
+            // which would cold-boot hardware synthesizers and wipe user patches/settings.
+            for (let i = 0; i <= 15; i++) {
+                this.#device.send([0xB0 + i, 123, 0], 0); // All notes off
+                this.#device.send([0xB0 + i, 121, 0], 0); // Reset all controllers
+                this.#device.send([0xB0 + i, 64, 0], 0);  // Damper pedal off
+                this.#device.send([0xB0 + i, 66, 0], 0);  // Sostenuto pedal off
+                this.#device.send([0xE0 + i, 0, 64], 0);  // Pitch bend center (8192)
+            }
+        } catch (err) {
+            console.warn("MIDI output reset failed (device may be disconnected):", err);
         }
-        for (let i = 0; i <= 15; i++) {
-            this.#device.send([176 + i, 123, 0], 0); // All notes off
-            this.#device.send([176 + i, 121, 0], 0); // Reset all controllers
-        }
-        this.#device.send([255], 0); // System reset
     }
 
     sendEvent(data: Array<number> | Uint8Array, timeStamp: number): void {
         if (!this.#device) {
             return;
         }
-        this.#device.send(data, timeStamp);
+        try {
+            this.#device.send(data, timeStamp);
+        } catch (err) {
+            console.warn("MIDI output send failed (device may be disconnected):", err);
+        }
     }
 }
 

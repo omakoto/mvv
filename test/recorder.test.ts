@@ -390,4 +390,113 @@ describe('Recorder', () => {
         // Final timestamp preserves rounded 6ms instead of drifting to 0ms via floor truncation
         expect(parsed[parsed.length - 1]!.timestamp).toBe(6);
     });
+
+    it('preserves seek position set while Idle when startPlaying() is called (H2.1)', () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const played: MidiEvent[] = [];
+        const rec = new Recorder({ onPlaybackMidiEvent: (ev) => played.push(ev) });
+        rec.setEvents([
+            noteOn(0, 60, 100),
+            noteOn(500, 64, 100),
+            noteOff(1000, 64),
+        ]);
+
+        expect(rec.isIdle).toBe(true);
+        rec.adjustPlaybackPosition(400);
+        expect(rec.currentPlaybackTimestamp).toBe(400);
+
+        rec.startPlaying();
+        expect(rec.currentPlaybackTimestamp).toBe(400);
+        rec.playbackUpToNow(200);
+        expect(played.map(e => e.data1)).toEqual([64]);
+        rec.stopPlaying();
+    });
+
+    it('handles trimBefore() in 5s tail, snapshots active controllers at t=0, and drops orphan NoteOffs (H2.3)', () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const rec = new Recorder();
+
+        rec.setEvents([
+            cc(0, 64, 127),
+            noteOn(100, 60, 100),
+            noteOff(500, 60),
+            noteOn(600, 64, 100),
+            noteOff(1200, 64),
+            noteOn(1500, 67, 100),
+            noteOff(2000, 67),
+        ]);
+
+        // Seek into middle of second note (t=800): CC64=127 snapshotted at t=0, orphan NoteOff(64) dropped
+        rec.adjustPlaybackPosition(800);
+        rec.trimBefore();
+        expect(rec.getEvents().map(e => [e.timestamp, e.status, e.data1, e.data2])).toEqual([
+            [0, 0xB0, 64, 127],
+            [0, 0x90, 67, 100],
+            [500, 0x80, 67, 0],
+        ]);
+
+        // Seek past last event (into 5s tail) where firstEventIndex === -1 -> clears events
+        rec.setEvents([noteOn(0, 60, 100), noteOff(500, 60)]);
+        rec.startPlaying();
+        rec.playbackUpToNow(1500); // t=1500 > 500, inside 5s tail
+        rec.pause();
+        rec.trimBefore();
+        expect(rec.isAnythingRecorded).toBe(false);
+    });
+
+    it('handles CC#121 reset in insertion order and excludes Poly Key Pressure 0xAn during seek replay (H2.4)', () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const replayed: MidiEvent[] = [];
+        const rec = new Recorder({ onPlaybackMidiEvent: (ev) => replayed.push(ev) });
+
+        rec.setEvents([
+            cc(0, 64, 127),                   // cleared by CC#121 below
+            new MidiEvent(50, [0xA0, 60, 80]), // Poly Key Pressure -> excluded
+            cc(100, 121, 0),                  // Reset All Controllers on ch 0
+            cc(150, 66, 90),                  // kept after CC#121
+            new MidiEvent(200, [0xE0, 0, 70]), // Pitch Bend kept after CC#121
+            noteOn(1000, 60, 100),
+        ]);
+
+        rec.adjustPlaybackPosition(500);
+        expect(replayed.map(e => [e.status, e.data1, e.data2])).toEqual([
+            [0xB0, 121, 0],
+            [0xB0, 66, 90],
+            [0xE0, 0, 70],
+        ]);
+    });
+
+    it('enforces monotonic timestamps in recordEvent/AlwaysRecorder/setEvents and preserves leading delay in buildSmf() (H2.5)', () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        // AlwaysRecorder clamps backward timestamps
+        const ar = new AlwaysRecorder({ now: () => 5000 });
+        ar.recordEvent(noteOn(5000, 60));
+        ar.recordEvent(noteOn(4950, 64));
+        expect(ar.getEvents().map(e => e.timestamp)).toEqual([5000, 5000]);
+
+        // Recorder.recordEvent clamps backward timestamps relative to recording start
+        const rec = new Recorder();
+        rec.startRecording();
+        rec.recordEvent(noteOn(1000, 60));
+        rec.recordEvent(noteOn(900, 64));
+        rec.recordEvent(noteOn(1200, 67));
+        rec.stopRecording();
+        expect(rec.getEvents().map(e => e.timestamp)).toEqual([0, 0, 200]);
+
+        // Recorder.setEvents sorts out-of-order input monotonically
+        rec.setEvents([
+            noteOn(500, 60, 100),
+            noteOn(400, 64, 100),
+            noteOff(800, 60),
+        ]);
+        expect(rec.getEvents().map(e => e.timestamp)).toEqual([400, 500, 800]);
+
+        // buildSmf() preserves leading silence/delay before the first event
+        const parsed = new SmfReader(rec.buildSmf().getBytes()).getEvents()
+            .filter(e => e.isNoteOn || e.isNoteOff);
+        expect(parsed[0]!.timestamp).toBe(400);
+        expect(parsed[2]!.timestamp).toBe(800);
+    });
 });

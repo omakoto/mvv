@@ -24,8 +24,12 @@
  */
 
 export class AttackProcessor extends AudioWorkletProcessor {
-    private lastMaxVolume = 0;
+    private isLoud = false;
+    private holdoffSamplesRemaining = 0;
     private readonly attackThreshold = 0.1;
+    // Lower release threshold provides hysteresis so low-frequency waves do not chatter across zero crossings.
+    private readonly releaseThreshold = 0.05;
+    private readonly holdoffSeconds = 0.035;
 
     process(inputs: Float32Array[][], _outputs: Float32Array[][], _parameters: Record<string, Float32Array>): boolean {
         const input = inputs[0];
@@ -33,38 +37,43 @@ export class AttackProcessor extends AudioWorkletProcessor {
             return true;
         }
 
-        const channelData = input[0];
-        if (!channelData) {
+        let maxVal = 0;
+        let blockLength = 0;
+
+        for (let ch = 0; ch < input.length; ch++) {
+            const channelData = input[ch];
+            if (!channelData) {
+                continue;
+            }
+            if (channelData.length > blockLength) {
+                blockLength = channelData.length;
+            }
+            for (let i = 0; i < channelData.length; i++) {
+                const absVal = Math.abs(channelData[i]!);
+                if (absVal > maxVal) {
+                    maxVal = absVal;
+                }
+            }
+        }
+
+        if (blockLength === 0) {
             return true;
         }
 
-        let maxVal = 0;
-        const len = channelData.length;
-        const threshold = this.attackThreshold;
+        if (this.holdoffSamplesRemaining > 0) {
+            this.holdoffSamplesRemaining = Math.max(0, this.holdoffSamplesRemaining - blockLength);
+        }
 
-        if (this.lastMaxVolume < threshold) {
-            // Eligible for new attack detection.
-            // Break early as soon as any sample crosses the threshold.
-            let crossed = false;
-            for (let i = 0; i < len; i++) {
-                const absVal = Math.abs(channelData[i]!);
-                if (absVal >= threshold) {
-                    crossed = true;
-                    maxVal = absVal;
-                    break;
-                }
-                maxVal = Math.max(maxVal, absVal);
-            }
-            if (crossed) {
+        if (!this.isLoud) {
+            if (maxVal >= this.attackThreshold && this.holdoffSamplesRemaining === 0) {
+                this.isLoud = true;
+                const sr = typeof sampleRate === 'number' && sampleRate > 0 ? sampleRate : 48000;
+                this.holdoffSamplesRemaining = Math.ceil(sr * this.holdoffSeconds);
                 this.port.postMessage({ type: 'attack' });
             }
-        } else {
-            // Already in a loud state, we just compute peak volume to track decay.
-            for (let i = 0; i < len; i++) {
-                maxVal = Math.max(maxVal, Math.abs(channelData[i]!));
-            }
+        } else if (maxVal < this.releaseThreshold) {
+            this.isLoud = false;
         }
-        this.lastMaxVolume = maxVal;
 
         return true; // Keep processor alive
     }

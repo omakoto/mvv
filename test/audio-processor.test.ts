@@ -172,4 +172,43 @@ describe('AudioProcessor', () => {
         proc.toggle();
         expect(proc.isRunning).toBe(false);
     });
+
+    it('immediately resets state on stop() during pending getUserMedia and resumes suspended AudioContext (M4.1)', async () => {
+        let resolveFirst!: (stream: any) => void;
+        const firstTrackStop = vi.fn();
+        const secondTrackStop = vi.fn();
+        (navigator as any).mediaDevices.getUserMedia = vi.fn()
+            .mockImplementationOnce(() => new Promise((res) => { resolveFirst = res; }))
+            .mockResolvedValueOnce({ id: 'second-stream', getTracks: () => [{ stop: secondTrackStop }] });
+
+        const resume = vi.fn().mockResolvedValue(undefined);
+        class SuspendedAudioContext {
+            state = 'suspended';
+            destination = { id: 'mock-dest' };
+            audioWorklet = { addModule };
+            createMediaStreamSource = createMediaStreamSource;
+            resume = resume;
+            close = close;
+        }
+        (window as any).AudioContext = SuspendedAudioContext;
+
+        const proc = new AudioProcessor({ onAttack });
+        const p1 = proc.start();
+        proc.stop();
+
+        // A new start() succeeds immediately without waiting for the stale getUserMedia promise
+        await proc.start();
+        expect(proc.isRunning).toBe(true);
+        expect(resume).toHaveBeenCalledTimes(1);
+
+        // Resolving the stale getUserMedia cleans up its tracks without disturbing the active session
+        resolveFirst({ id: 'first-stream', getTracks: () => [{ stop: firstTrackStop }] });
+        await p1;
+        expect(firstTrackStop).toHaveBeenCalledTimes(1);
+        expect(secondTrackStop).not.toHaveBeenCalled();
+        expect(proc.isRunning).toBe(true);
+
+        proc.stop();
+        expect(secondTrackStop).toHaveBeenCalledTimes(1);
+    });
 });

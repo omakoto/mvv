@@ -207,7 +207,7 @@ describe('Controls', () => {
         // Click at x=108 (8px away from section at 100px, within 16px snap threshold)
         const nearEv = $.Event('mousedown', { offsetX: 108 });
         $('#position_bar').trigger(nearEv);
-        expect(coordinator.moveToTime).toHaveBeenCalledWith(4990);
+        expect(coordinator.moveToTime).toHaveBeenCalledWith(5000);
 
         // Click at x=40 (60px away from section -> proportional jump to 40/200 = 0.2)
         const farEv = $.Event('mousedown', { offsetX: 40 });
@@ -216,6 +216,8 @@ describe('Controls', () => {
     });
 
     it('pauses on dragstart while playing, clamps drag position, and resumes on dragstop', () => {
+        let nowMs = 1000;
+        vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
         recorder.isPlaying = true;
         vi.spyOn($.fn, 'innerWidth').mockReturnValue(200);
 
@@ -227,14 +229,89 @@ describe('Controls', () => {
         expect(negativeUi.position.left).toBe(0);
         expect(coordinator.moveToPercent).toHaveBeenCalledWith(0);
 
+        nowMs = 1100;
         const overflowUi = { position: { left: 260 } };
         $('#position').trigger('drag', overflowUi);
         expect(overflowUi.position.left).toBe(200);
         expect(coordinator.moveToPercent).toHaveBeenCalledWith(1);
 
-        $('#position').trigger('dragstop', { position: { left: 100 } });
-        expect(coordinator.moveToPercent).toHaveBeenCalledWith(0.5);
+        $('#position').trigger('dragstop', { position: { left: 300 } });
+        expect(coordinator.moveToPercent).toHaveBeenCalledWith(1);
+        expect(document.getElementById('position')!.style.left).toBe('100%');
         expect(coordinator.startPlayback).toHaveBeenCalledTimes(1);
+    });
+
+    it('throttles rapid drag seeks (H3.2)', () => {
+        let nowMs = 1000;
+        vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+        vi.spyOn($.fn, 'innerWidth').mockReturnValue(200);
+
+        $('#position').trigger('dragstart', { position: { left: 0 } });
+        $('#position').trigger('drag', { position: { left: 40 } }); // allowed
+        nowMs = 1010;
+        $('#position').trigger('drag', { position: { left: 80 } }); // throttled (<33ms)
+        expect(coordinator.moveToPercent).toHaveBeenCalledTimes(1);
+        expect(coordinator.moveToPercent).toHaveBeenCalledWith(0.2);
+
+        nowMs = 1050;
+        $('#position').trigger('drag', { position: { left: 120 } }); // allowed (>=33ms)
+        expect(coordinator.moveToPercent).toHaveBeenCalledTimes(2);
+        expect(coordinator.moveToPercent).toHaveBeenLastCalledWith(0.6);
+    });
+
+    it('supports native Pointer Events dragging on the position thumb', () => {
+        recorder.isAnythingRecorded = true;
+        recorder.lastEventTimestamp = 10_000;
+        recorder.isPlaying = true;
+        vi.spyOn($.fn, 'innerWidth').mockReturnValue(200);
+
+        const thumb = document.getElementById('position')!;
+        const makePointerEvent = (type: string, clientX: number) => {
+            const ev = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
+            Object.defineProperty(ev, 'pointerId', { value: 1 });
+            Object.defineProperty(ev, 'button', { value: 0 });
+            Object.defineProperty(ev, 'pointerType', { value: 'mouse' });
+            Object.defineProperty(ev, 'clientX', { value: clientX });
+            return ev;
+        };
+
+        thumb.dispatchEvent(makePointerEvent('pointerdown', 10));
+        expect(coordinator.pause).toHaveBeenCalledTimes(1);
+
+        thumb.dispatchEvent(makePointerEvent('pointermove', 110));
+        expect(coordinator.moveToPercent).toHaveBeenCalledWith(0.5);
+
+        thumb.dispatchEvent(makePointerEvent('pointerup', 160));
+        expect(coordinator.moveToPercent).toHaveBeenLastCalledWith(0.75);
+        expect(thumb.style.left).toBe('75%');
+        expect(coordinator.startPlayback).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores directJump when empty or recording and caches .section-marker DOM nodes (H2.6, L3)', () => {
+        vi.spyOn($.fn, 'innerWidth').mockReturnValue(200);
+
+        // Empty recording ignores directJump
+        $('#position_bar').trigger($.Event('mousedown', { offsetX: 100 }));
+        expect(coordinator.moveToPercent).not.toHaveBeenCalled();
+
+        // Active recording ignores directJump
+        recorder.isAnythingRecorded = true;
+        recorder.isRecording = true;
+        recorder.lastEventTimestamp = 10_000;
+        $('#position_bar').trigger($.Event('mousedown', { offsetX: 100 }));
+        expect(coordinator.moveToPercent).not.toHaveBeenCalled();
+
+        // Section marker DOM caching (L3)
+        recorder.isRecording = false;
+        recorder.sections = [0, 5000];
+        controls.update();
+        const firstMarker = document.querySelector('#section-markers-container .section-marker');
+        expect(firstMarker).not.toBeNull();
+
+        // Calling update() again with unchanged sections/duration reuses the exact same DOM node
+        controls.update();
+        const secondMarker = document.querySelector('#section-markers-container .section-marker');
+        expect(secondMarker).toBe(firstMarker);
     });
 
     it('ignores directJump and drag when progress bar width is zero to avoid NaN', () => {

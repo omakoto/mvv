@@ -85,11 +85,12 @@ describe('chords', () => {
             expect(analyzeChordFallback([60, 72, 84], true)).toBeNull();
         });
 
-        it('detects primary triads and inversions', () => {
+        it('detects primary triads, augmented triad, and inversions (L4)', () => {
             expect(analyzeChordFallback([60, 64, 67], true)).toBe('CM');       // C major
             expect(analyzeChordFallback([64, 67, 72], true)).toBe('CM');       // C major 1st inv
             expect(analyzeChordFallback([60, 63, 67], true)).toBe('Cm');       // C minor
             expect(analyzeChordFallback([60, 63, 66], true)).toBe('Cdim');     // C diminished
+            expect(analyzeChordFallback([60, 64, 68], true)).toBe('Caug');     // C augmented
         });
 
         it('detects seventh chords', () => {
@@ -97,7 +98,17 @@ describe('chords', () => {
             expect(analyzeChordFallback([60, 64, 67, 71], true)).toBe('CM7');
             expect(analyzeChordFallback([60, 63, 67, 70], true)).toBe('Cm7');
             expect(analyzeChordFallback([60, 63, 66, 69], true)).toBe('Cdim7');
-            expect(analyzeChordFallback([60, 63, 66, 70], true)).toBe('Cm7♭5');
+            expect(analyzeChordFallback([60, 63, 66, 70], true)).toBe('Cm7b5');
+        });
+
+        it('prefers bass-note-ordered inversions when analyzing with Tonal.js (L4)', () => {
+            (globalThis as any).Tonal = TonalPkg;
+            // C major 1st inversion (E4, G4, C5) passed unsorted -> bass note E4 is ordered first
+            const chords = analyzeChord([72, 64, 67], true);
+            expect(chords.length).toBeGreaterThan(0);
+            expect(chords.some(c => c.includes('/E'))).toBe(true);
+            // Bass note is E, so Tonal reports E-rooted or /E inversion rather than C-root position
+            expect(chords[0]).toMatch(/^E|\/E$/);
         });
 
         it('detects omit-3rd/5th, suspended chords, and dyads', () => {
@@ -156,6 +167,21 @@ describe('chords', () => {
 
             // Dyad P5 is recognized by fallback dictionary even when Tonal returns []
             expect(analyzeChord([60, 67], true)).toEqual(['CP5']);
+        });
+
+        it('loads vendored js/tonal.min.js and detects chords (T3)', async () => {
+            const fs = await import('node:fs');
+            const path = await import('node:path');
+            const vm = await import('node:vm');
+            const tonalPath = path.resolve(process.cwd(), 'js', 'tonal.min.js');
+            expect(fs.existsSync(tonalPath)).toBe(true);
+            const code = fs.readFileSync(tonalPath, 'utf-8');
+            const sandbox: Record<string, any> = { console };
+            sandbox.globalThis = sandbox;
+            vm.runInNewContext(code, sandbox);
+            expect(sandbox.Tonal).toBeDefined();
+            (globalThis as any).Tonal = sandbox.Tonal;
+            expect(analyzeChord([60, 64, 67], true).length).toBeGreaterThan(0);
         });
     });
 });

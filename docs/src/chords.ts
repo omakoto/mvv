@@ -39,11 +39,12 @@ const CHORD_DEFINITIONS_PRIMARY: Record<string, number[]> = {
     'M': [0, 4, 7],         // Major
     'm': [0, 3, 7],         // Minor
     'dim': [0, 3, 6],       // Diminished
+    'aug': [0, 4, 8],       // Augmented
     '7': [0, 4, 7, 10],     // Dominant 7th
     'M7': [0, 4, 7, 11],    // Major 7th
     'm7': [0, 3, 7, 10],    // Minor 7th
     'dim7': [0, 3, 6, 9],   // Diminished 7th
-    'm7♭5': [0, 3, 6, 10],  // Half-diminished 7th (Minor 7th flat 5)
+    'm7b5': [0, 3, 6, 10],  // Half-diminished 7th (Minor 7th flat 5)
 };
 
 const CHORD_DEFINITIONS_SECONDARY: Record<string, number[]> = {
@@ -141,8 +142,17 @@ function analyzeChordFallback(notes: number[], sharp: boolean): string | null {
     if (notes.length < 2) {
         return null;
     }
-    
-    const pitchClasses = [...new Set(notes.map(note => note % 12))].sort((a, b) => a - b);
+
+    // Preserve pitch-class order from the lowest bass MIDI note upward so root-position
+    // interpretations (e.g. Am7 with bass A vs C6 with bass C) are preferred.
+    const sortedNotes = [...notes].sort((a, b) => a - b);
+    const pitchClasses: number[] = [];
+    for (const note of sortedNotes) {
+        const pc = ((note % 12) + 12) % 12;
+        if (!pitchClasses.includes(pc)) {
+            pitchClasses.push(pc);
+        }
+    }
     if (pitchClasses.length < 2) {
         return null;
     }

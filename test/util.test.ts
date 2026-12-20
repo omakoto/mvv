@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { DEBUG, debug, getCurrentTime, info, infoRaw, setDebug, toggleDebug } from '../src/util.js';
+import { DEBUG, debug, getCurrentTime, info, infoRaw, parseDebugParam, setDebug, toggleDebug } from '../src/util.js';
 
 describe('util', () => {
     afterEach(() => {
@@ -45,6 +45,19 @@ describe('util', () => {
 
         it('matches yyyy-mm-dd-hh-mm-ss pattern for default current date', () => {
             expect(getCurrentTime()).toMatch(/^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}$/);
+        });
+    });
+
+    describe('parseDebugParam (R4)', () => {
+        it('parses falsey and truthy debug query parameter values accurately', () => {
+            expect(parseDebugParam('')).toBe(false);
+            expect(parseDebugParam('?debug=')).toBe(false);
+            expect(parseDebugParam('?debug=0')).toBe(false);
+            expect(parseDebugParam('?debug=false')).toBe(false);
+            expect(parseDebugParam('?debug=FALSE')).toBe(false);
+            expect(parseDebugParam('?debug=1')).toBe(true);
+            expect(parseDebugParam('?debug=true')).toBe(true);
+            expect(parseDebugParam('?debug=TRUE')).toBe(true);
         });
     });
 });

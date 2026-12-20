@@ -20,7 +20,7 @@ export function hsvToRgb(h: number, s: number, v: number): RGB {
     const p = v * (1 - s);
     const q = v * (1 - f * s);
     const t = v * (1 - (1 - f) * s);
-    switch (i % 6) {
+    switch (((i % 6) + 6) % 6) {
         case 0: r = v; g = t; b = p; break;
         case 1: r = q; g = v; b = p; break;
         case 2: r = p; g = v; b = t; break;

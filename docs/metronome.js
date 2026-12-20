@@ -5,6 +5,26 @@
  */
 'use strict';
 import { DEBUG, info } from './util.js';
+function clampInt(val, fallback, min, max) {
+    const n = typeof val === 'number' ? val : Number(val);
+    if (!Number.isFinite(n)) {
+        return fallback;
+    }
+    return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+function gcd(a, b) {
+    let x = Math.abs(a);
+    let y = Math.abs(b);
+    while (y !== 0) {
+        const t = x % y;
+        x = y;
+        y = t;
+    }
+    return x || 1;
+}
+function lcm(a, b) {
+    return (a / gcd(a, b)) * b;
+}
 export class MetronomeOptions {
     bpm = 120;
     beats = 4;
@@ -26,8 +46,23 @@ export class MetronomeOptions {
     }
     static fromJson(json) {
         const obj = JSON.parse(json);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+            throw new Error("Invalid MetronomeOptions JSON");
+        }
         const copy = new MetronomeOptions();
-        Object.assign(copy, obj);
+        copy.bpm = clampInt(obj.bpm, 120, 10, 500);
+        copy.beats = clampInt(obj.beats, 4, 1, 32);
+        copy.subBeats = clampInt(obj.subBeats, 1, 0, 32);
+        copy.automaticIncrease = Boolean(obj.automaticIncrease);
+        copy.increaseAfterBars = clampInt(obj.increaseAfterBars, 0, 0, 999);
+        copy.increaseAfterSeconds = clampInt(obj.increaseAfterSeconds, 0, 0, 999);
+        copy.increaseBpm = clampInt(obj.increaseBpm, 0, 0, 999);
+        copy.increaseMaxBpm = clampInt(obj.increaseMaxBpm, 0, 0, 500);
+        copy.automaticDecrease = Boolean(obj.automaticDecrease);
+        copy.decreaseAfterBars = clampInt(obj.decreaseAfterBars, 0, 0, 999);
+        copy.decreaseAfterSeconds = clampInt(obj.decreaseAfterSeconds, 0, 0, 999);
+        copy.decreaseBpm = clampInt(obj.decreaseBpm, 0, 0, 999);
+        copy.decreaseMinBpm = clampInt(obj.decreaseMinBpm, 0, 0, 500);
         return copy;
     }
 }
@@ -47,22 +82,29 @@ export class BpmManager {
     constructor(opts, now = () => performance.now()) {
         this.#options = opts.copy();
         this.#now = now;
-        this.#bpm = Math.max(10, opts.bpm);
-        this.#beats = Math.max(1, opts.beats);
-        this.#subBeats = Math.max(1, opts.subBeats);
+        this.#bpm = Math.min(500, Math.max(10, opts.bpm));
+        this.#beats = Math.min(32, Math.max(1, opts.beats));
+        this.#subBeats = Math.min(32, Math.max(1, opts.subBeats));
         if (this.#beats === this.#subBeats) {
             this.#subBeats = 1;
         }
-        this.#cycle = this.#beats * this.#subBeats;
+        // Use LCM so polyrhythm scheduling omits redundant silent intermediate ticks.
+        this.#cycle = lcm(this.#beats, this.#subBeats);
         this.#updateInterval();
         // Initialize automatic tempo ramp direction
-        if (opts.automaticIncrease && this.#bpm < opts.increaseMaxBpm) {
+        if (opts.automaticIncrease && opts.increaseBpm > 0 && this.#bpm < opts.increaseMaxBpm) {
             this.#mode = 1;
         }
-        else if (opts.automaticDecrease && this.#bpm > opts.decreaseMinBpm) {
+        else if (opts.automaticDecrease && opts.decreaseBpm > 0 && this.#bpm > opts.decreaseMinBpm) {
             this.#mode = 2;
         }
         this.#lastChangedTime = this.#now();
+    }
+    get mainBeatStep() {
+        return this.#cycle / this.#beats;
+    }
+    get subBeatStep() {
+        return this.#cycle / this.#subBeats;
     }
     #updateInterval() {
         const measureMs = 60_000 / (this.#bpm / this.#beats);
@@ -124,33 +166,41 @@ export class BpmManager {
         }
         if (increasing) {
             let doIncrease = false;
-            if (this.#options.increaseAfterBars > 0 && sinceLastChangeBar >= this.#options.increaseAfterBars) {
-                doIncrease = true;
-            }
-            if (this.#options.increaseAfterSeconds > 0 && sinceLastChangeSec >= this.#options.increaseAfterSeconds) {
-                doIncrease = true;
+            if (this.#options.increaseBpm > 0) {
+                if (this.#options.increaseAfterBars > 0 && sinceLastChangeBar >= this.#options.increaseAfterBars) {
+                    doIncrease = true;
+                }
+                if (this.#options.increaseAfterSeconds > 0 && sinceLastChangeSec >= this.#options.increaseAfterSeconds) {
+                    doIncrease = true;
+                }
             }
             if (doIncrease) {
-                changed = true;
-                this.#bpm = Math.min(this.#bpm + this.#options.increaseBpm, this.#options.increaseMaxBpm);
+                if (this.#bpm < this.#options.increaseMaxBpm) {
+                    this.#bpm = Math.min(this.#bpm + this.#options.increaseBpm, this.#options.increaseMaxBpm);
+                    changed = true;
+                }
                 if (this.#bpm >= this.#options.increaseMaxBpm) {
-                    this.#mode = this.#options.automaticDecrease ? 2 : 0;
+                    this.#mode = (this.#options.automaticDecrease && this.#options.decreaseBpm > 0) ? 2 : 0;
                 }
             }
         }
         else {
             let doDecrease = false;
-            if (this.#options.decreaseAfterBars > 0 && sinceLastChangeBar >= this.#options.decreaseAfterBars) {
-                doDecrease = true;
-            }
-            if (this.#options.decreaseAfterSeconds > 0 && sinceLastChangeSec >= this.#options.decreaseAfterSeconds) {
-                doDecrease = true;
+            if (this.#options.decreaseBpm > 0) {
+                if (this.#options.decreaseAfterBars > 0 && sinceLastChangeBar >= this.#options.decreaseAfterBars) {
+                    doDecrease = true;
+                }
+                if (this.#options.decreaseAfterSeconds > 0 && sinceLastChangeSec >= this.#options.decreaseAfterSeconds) {
+                    doDecrease = true;
+                }
             }
             if (doDecrease) {
-                changed = true;
-                this.#bpm = Math.max(this.#bpm - this.#options.decreaseBpm, this.#options.decreaseMinBpm);
+                if (this.#bpm > this.#options.decreaseMinBpm) {
+                    this.#bpm = Math.max(this.#bpm - this.#options.decreaseBpm, this.#options.decreaseMinBpm);
+                    changed = true;
+                }
                 if (this.#bpm <= this.#options.decreaseMinBpm) {
-                    this.#mode = this.#options.automaticIncrease ? 1 : 0;
+                    this.#mode = (this.#options.automaticIncrease && this.#options.increaseBpm > 0) ? 1 : 0;
                 }
             }
         }
@@ -203,33 +253,56 @@ export class Metronome {
             return;
         }
         const tone = this.#getTone();
+        if (!tone) {
+            info("Metronome audio library (Tone.js) is unavailable");
+            return;
+        }
         this.#ensureSynth(tone);
         console.log("Metronome start: options=", opts);
         this.#bpmm = new BpmManager(opts, this.#now);
         this.#nextTime = 0;
         const session = ++this.#session;
         this.#playing = true;
-        tone.start();
-        tone.Transport.cancel();
-        tone.Transport.seconds = 0;
-        tone.Transport.start();
-        tone.Transport.scheduleOnce((time) => this.#beat(time, session), "+0");
+        const startTransport = () => {
+            if (!this.#playing || session !== this.#session) {
+                return;
+            }
+            tone.Transport.cancel();
+            tone.Transport.seconds = 0;
+            tone.Transport.start();
+            tone.Transport.scheduleOnce((time) => this.#beat(time, session), "+0");
+        };
+        const startResult = tone.start();
+        if (startResult && typeof startResult.then === 'function') {
+            startResult.then(startTransport, (err) => {
+                console.error("Failed to start Tone.js audio context:", err);
+                if (session === this.#session) {
+                    this.stop();
+                }
+            });
+        }
+        else {
+            startTransport();
+        }
     }
     #beat(time, session) {
         if (!this.#playing || session !== this.#session) {
             return;
         }
         const tone = this.#getTone();
+        if (!tone) {
+            return;
+        }
         const bpmm = this.#bpmm;
         const pos = bpmm.posInCycle;
         const accent = (pos === 0 && bpmm.beats > 1);
         let lineType = -1;
-        if (bpmm.subBeats > 1 && ((pos % bpmm.beats) === 0)) {
+        if (bpmm.subBeats > 1 && ((pos % bpmm.subBeatStep) === 0)) {
             lineType = 2;
             const note = (pos === 0) ? "E6" : "E5";
             this.#synth.triggerAttackRelease(note, 0.05, time, 0.8);
         }
-        if ((pos % bpmm.subBeats) === 0) {
+        if ((pos % bpmm.mainBeatStep) === 0) {
             lineType = 1;
             const note = accent ? "A5" : "A4";
             this.#synth.triggerAttackRelease(note, 0.05, time, 0.8);
@@ -246,9 +319,14 @@ export class Metronome {
                 this.#onBeatLine?.(scheduledLineType);
             }, time);
         }
-        // Schedule the next beat tick.
+        // Schedule the next beat tick, skipping past-due ticks after background-tab throttling.
         bpmm.advance();
         this.#nextTime += bpmm.intervalSec;
+        const transportSec = typeof tone.Transport.seconds === 'number' ? tone.Transport.seconds : 0;
+        if (bpmm.intervalSec > 0 && this.#nextTime < transportSec) {
+            const missed = Math.floor((transportSec - this.#nextTime) / bpmm.intervalSec) + 1;
+            this.#nextTime += missed * bpmm.intervalSec;
+        }
         tone.Transport.scheduleOnce((nextTime) => this.#beat(nextTime, session), this.#nextTime);
     }
     stop() {
@@ -258,6 +336,9 @@ export class Metronome {
         this.#playing = false;
         this.#session++;
         const tone = this.#getTone();
+        if (!tone) {
+            return;
+        }
         tone.Transport.stop();
         tone.Transport.cancel();
     }

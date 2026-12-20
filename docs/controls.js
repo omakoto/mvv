@@ -78,7 +78,13 @@ export class Controls {
     #currentTime = new TimeKeeper();
     #totalTime = new TimeKeeper();
     #cachedPercent = 0;
+    #cachedSectionsKey = "";
     #wasPlayingBeforeDrag = false;
+    #lastDragSeekTime = -Infinity;
+    #activePointerId = null;
+    #pointerDragStartX = 0;
+    #pointerDragStartLeft = 0;
+    static #DRAG_SEEK_THROTTLE_MS = 50;
     constructor(deps) {
         this.#coordinator = deps.coordinator;
         this.#renderer = deps.renderer;
@@ -199,17 +205,77 @@ export class Controls {
             this.#coordinator.showOutputSelector();
             ev.stopPropagation();
         });
-        // Initialize drag-drop positioning when jQuery UI draggable is loaded.
-        if (typeof this.#position.draggable === 'function') {
-            this.#position.draggable({
-                addClasses: false,
-                axis: "x"
-            });
-        }
+        // Native Pointer Events drag handling for the playback position thumb.
+        this.#bindPointerDrag();
+        // Also support synthetic dragstart/drag/dragstop events for programmatic control.
         this.#position.on('dragstart', (ev, ui) => this.positionDragStart(ev, ui));
         this.#position.on('drag', (ev, ui) => this.positionDrag(ev, ui));
         this.#position.on('dragstop', (ev, ui) => this.positionDragStop(ev, ui));
         this.#positionBar.on('mousedown', (ev) => this.directJump(ev));
+    }
+    #bindPointerDrag() {
+        const thumbEl = this.#position[0];
+        if (!thumbEl) {
+            return;
+        }
+        thumbEl.addEventListener('pointerdown', (ev) => {
+            if (this.#recorder.isRecording || !this.#recorder.isAnythingRecorded) {
+                return;
+            }
+            if (ev.button !== 0 && ev.pointerType === 'mouse') {
+                return;
+            }
+            const max = this.#positionOuter.innerWidth();
+            if (max === undefined || max <= 0) {
+                return;
+            }
+            ev.preventDefault();
+            this.#activePointerId = ev.pointerId;
+            this.#pointerDragStartX = ev.clientX;
+            this.#pointerDragStartLeft = (this.#cachedPercent / 100) * max;
+            if (typeof thumbEl.setPointerCapture === 'function') {
+                try {
+                    thumbEl.setPointerCapture(ev.pointerId);
+                }
+                catch {
+                    // Ignore synthetic pointer events without an active pointer.
+                }
+            }
+            this.positionDragStart(ev, { position: { left: this.#pointerDragStartLeft } });
+        });
+        thumbEl.addEventListener('pointermove', (ev) => {
+            if (this.#activePointerId !== ev.pointerId) {
+                return;
+            }
+            const max = this.#positionOuter.innerWidth();
+            if (max === undefined || max <= 0) {
+                return;
+            }
+            const left = Math.max(0, Math.min(this.#pointerDragStartLeft + (ev.clientX - this.#pointerDragStartX), max));
+            this.#position.css('left', (left / max * 100) + '%');
+            this.positionDrag(ev, { position: { left } });
+        });
+        const endPointerDrag = (ev) => {
+            if (this.#activePointerId !== ev.pointerId) {
+                return;
+            }
+            this.#activePointerId = null;
+            if (typeof thumbEl.releasePointerCapture === 'function') {
+                try {
+                    thumbEl.releasePointerCapture(ev.pointerId);
+                }
+                catch {
+                    // Ignore if pointer capture was already released.
+                }
+            }
+            const max = this.#positionOuter.innerWidth();
+            const left = max && max > 0
+                ? Math.max(0, Math.min(this.#pointerDragStartLeft + (ev.clientX - this.#pointerDragStartX), max))
+                : 0;
+            this.positionDragStop(ev, { position: { left } });
+        };
+        thumbEl.addEventListener('pointerup', endPointerDrag);
+        thumbEl.addEventListener('pointercancel', endPointerDrag);
     }
     removeClasses(control) {
         control.removeClass('button-disabled button-activated button-activated-unclickable');
@@ -233,16 +299,20 @@ export class Controls {
     }
     update() {
         this.updateTimestamp();
-        // Update section markers on the progress bar
-        this.#sectionMarkersContainer.empty();
+        // Update section markers on the progress bar only when sections or duration change.
         const sections = this.#recorder.sections;
         const totalTime = this.#recorder.lastEventTimestamp;
-        if (totalTime > 0) {
-            for (const sectionTime of sections) {
-                const percent = (sectionTime / totalTime) * 100;
-                const marker = $('<div class="section-marker"></div>');
-                marker.css('left', percent + '%');
-                this.#sectionMarkersContainer.append(marker);
+        const sectionsKey = `${totalTime}|${sections.join(',')}`;
+        if (sectionsKey !== this.#cachedSectionsKey) {
+            this.#cachedSectionsKey = sectionsKey;
+            this.#sectionMarkersContainer.empty();
+            if (totalTime > 0) {
+                for (const sectionTime of sections) {
+                    const percent = (sectionTime / totalTime) * 100;
+                    const marker = $('<div class="section-marker"></div>');
+                    marker.css('left', percent + '%');
+                    this.#sectionMarkersContainer.append(marker);
+                }
             }
         }
         // Update control panel button states based on current settings
@@ -318,8 +388,8 @@ export class Controls {
         this.#cachedTimestamp = text;
         this.#timestamp.text(text);
     }
-    #setTimePercent(percent) {
-        if (this.#cachedPercent !== percent) {
+    #setTimePercent(percent, force = false) {
+        if (force || this.#cachedPercent !== percent) {
             this.#position.css('left', percent + '%');
             this.#cachedPercent = percent;
         }
@@ -351,6 +421,7 @@ export class Controls {
     }
     positionDragStart(_ev, _ui) {
         console.log("Drag start");
+        this.#lastDragSeekTime = -Infinity;
         this.#wasPlayingBeforeDrag = false;
         if (this.#recorder.isPlaying) {
             this.#wasPlayingBeforeDrag = true;
@@ -366,25 +437,35 @@ export class Controls {
             if (ui.position.left > max) {
                 ui.position.left = max;
             }
-            this.#coordinator.moveToPercent(ui.position.left / max);
+            const now = performance.now();
+            if (now - this.#lastDragSeekTime >= Controls.#DRAG_SEEK_THROTTLE_MS) {
+                this.#lastDragSeekTime = now;
+                this.#coordinator.moveToPercent(ui.position.left / max);
+            }
         }
     }
     positionDragStop(_ev, ui) {
         console.log("Drag stop: " + ui.position.left);
         const max = this.#positionOuter.innerWidth();
         if (max !== undefined && max > 0) {
-            this.#coordinator.moveToPercent(ui.position.left / max);
+            const clampedLeft = Math.max(0, Math.min(ui.position.left, max));
+            const ratio = clampedLeft / max;
+            this.#coordinator.moveToPercent(ratio);
+            this.#setTimePercent(ratio * 100, true);
         }
         if (this.#wasPlayingBeforeDrag) {
             this.#coordinator.startPlayback();
         }
     }
     directJump(ev) {
+        if (this.#recorder.isRecording || !this.#recorder.isAnythingRecorded) {
+            return;
+        }
         const max = this.#positionBar.innerWidth();
         if (max === undefined || max <= 0) {
             return;
         }
-        const clickX = ev.offsetX;
+        const clickX = Math.max(0, Math.min(ev.offsetX, max));
         const sections = this.#recorder.sections;
         const totalTime = this.#recorder.lastEventTimestamp;
         if (totalTime > 0 && sections.length > 0) {
@@ -401,7 +482,7 @@ export class Controls {
             }
             if (closestSectionTime !== null && minDistance <= snapThreshold) {
                 console.log("Snapping to section at " + closestSectionTime);
-                this.#coordinator.moveToTime(closestSectionTime - 10);
+                this.#coordinator.moveToTime(closestSectionTime);
                 return;
             }
         }

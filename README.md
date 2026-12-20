@@ -23,7 +23,7 @@ TODO: Screenshot is stale, take a new one
 
 ### ⏺️ Recording & Playback
 - **MIDI Recording:** Record your performance and save it as a standard `*.mid` file.
-- **MIDI Playback:** Load and play back existing MIDI files with adjustable speed (0.125x to 16x).
+- **MIDI Playback:** Load and play back existing MIDI files with adjustable speed (0.125x to 8x).
 - **"Always Recording":** Automatically records all MIDI input for up to 20 minutes. Hit 'B' to move the recent buffer into the recording for playback or saving.
 - **Trim & Sections:** Trim recordings and navigate between section markers.
 

@@ -16,12 +16,13 @@ const DEFAULT_SETTINGS = {
 };
 export class Renderer {
     #scale;
-    #BAR_SUB_LINE_WIDTH;
+    #BAR_SUB_LINE_WIDTH = 2;
+    #OCTAVE_LINE_WIDTH = 2;
     #BAR_BASE_LINE_COLOR = [200, 255, 200];
-    #W;
-    #H;
-    #BAR_H;
-    #ROLL_H;
+    #W = 0;
+    #H = 0;
+    #BAR_H = 0;
+    #ROLL_H = 0;
     #MIN_NOTE = 21;
     #MAX_NOTE = 108;
     #cbar;
@@ -49,12 +50,14 @@ export class Renderer {
         "#FFFFC0",
         "#C0FFFF",
     ];
-    #EXTRA_LINE_HEIGHT;
-    #EXTRA_LINE_DASH;
+    #EXTRA_LINE_HEIGHT = 3;
+    #EXTRA_LINE_DASH = [12, 24];
     #status;
     #getSettings;
     #onRequestAnimation;
     #tonalOverride;
+    #explicitWidth;
+    #explicitHeight;
     static getCanvas(name) {
         const canvas = document.getElementById(name);
         const context = canvas.getContext("2d");
@@ -66,26 +69,68 @@ export class Renderer {
         this.#onRequestAnimation = deps.onRequestAnimation;
         this.#tonalOverride = deps.tonal;
         this.#scale = deps.scale ?? 1;
-        this.#BAR_SUB_LINE_WIDTH = scaleValue(2, this.#scale);
-        this.#EXTRA_LINE_HEIGHT = scaleValue(3, this.#scale);
-        this.#EXTRA_LINE_DASH = [this.#EXTRA_LINE_HEIGHT * 4, this.#EXTRA_LINE_HEIGHT * 8];
+        this.#explicitWidth = deps.screenWidth;
+        this.#explicitHeight = deps.screenHeight;
         // Adjust canvas container heights to match BAR_RATIO.
         $("#bar2").css("height", (BAR_RATIO * 100) + "%");
         $("#roll2").css("height", (100 - BAR_RATIO * 100) + "%");
-        const screenW = deps.screenWidth ?? screen.width;
-        const screenH = deps.screenHeight ?? screen.height;
-        this.#W = scaleValue(screenW, this.#scale);
-        this.#H = scaleValue(screenH, this.#scale);
-        this.#BAR_H = int(this.#H * BAR_RATIO);
-        this.#ROLL_H = this.#H - this.#BAR_H;
         [this.#cbar, this.#bar] = Renderer.getCanvas("bar");
         [this.#cbar2, this.#bar2] = Renderer.getCanvas("bar2");
         [this.#croll, this.#roll] = Renderer.getCanvas("roll");
         [this.#croll2, this.#roll2] = Renderer.getCanvas("roll2");
-        this.#bar.imageSmoothingEnabled = false;
-        this.#bar2.imageSmoothingEnabled = false;
-        this.#roll.imageSmoothingEnabled = false;
-        this.#roll2.imageSmoothingEnabled = false;
+        this.#applyDimensions(this.#resolveViewportWidth(), this.#resolveViewportHeight(), false);
+        for (let i = 0; i < NOTES_COUNT; i++) {
+            this.#lastNoteNameDrawFrame[i] = -99999;
+        }
+    }
+    #resolveViewportWidth() {
+        if (this.#explicitWidth !== undefined) {
+            return this.#explicitWidth;
+        }
+        if (typeof window !== 'undefined' && window.innerWidth > 0) {
+            return window.innerWidth;
+        }
+        return typeof screen !== 'undefined' && screen.width > 0 ? screen.width : 1024;
+    }
+    #resolveViewportHeight() {
+        if (this.#explicitHeight !== undefined) {
+            return this.#explicitHeight;
+        }
+        if (typeof window !== 'undefined' && window.innerHeight > 0) {
+            return window.innerHeight;
+        }
+        return typeof screen !== 'undefined' && screen.height > 0 ? screen.height : 768;
+    }
+    #applyDimensions(viewportW, viewportH, preserveRoll) {
+        const newW = Math.max(1, scaleValue(viewportW, this.#scale));
+        const newH = Math.max(2, scaleValue(viewportH, this.#scale));
+        const newBarH = Math.max(1, int(newH * BAR_RATIO));
+        const newRollH = Math.max(1, newH - newBarH);
+        if (preserveRoll && newW === this.#W && newH === this.#H) {
+            return;
+        }
+        // Preserve existing roll image when resizing the viewport.
+        let snapshot = null;
+        if (preserveRoll && this.#W > 0 && this.#ROLL_H > 0 && typeof document !== 'undefined') {
+            snapshot = document.createElement('canvas');
+            snapshot.width = this.#W;
+            snapshot.height = this.#ROLL_H;
+            const snapCtx = snapshot.getContext('2d');
+            if (snapCtx) {
+                snapCtx.drawImage(this.#croll, 0, 0);
+            }
+            else {
+                snapshot = null;
+            }
+        }
+        this.#BAR_SUB_LINE_WIDTH = Math.max(1, scaleValue(2, this.#scale));
+        this.#OCTAVE_LINE_WIDTH = Math.max(1, scaleValue(2, this.#scale));
+        this.#EXTRA_LINE_HEIGHT = Math.max(1, scaleValue(3, this.#scale));
+        this.#EXTRA_LINE_DASH = [this.#EXTRA_LINE_HEIGHT * 4, this.#EXTRA_LINE_HEIGHT * 8];
+        this.#W = newW;
+        this.#H = newH;
+        this.#BAR_H = newBarH;
+        this.#ROLL_H = newRollH;
         this.#cbar.width = this.#W;
         this.#cbar.height = this.#BAR_H;
         this.#cbar2.width = this.#W;
@@ -94,9 +139,23 @@ export class Renderer {
         this.#croll.height = this.#ROLL_H;
         this.#croll2.width = this.#W;
         this.#croll2.height = this.#ROLL_H;
-        for (let i = 0; i < NOTES_COUNT; i++) {
-            this.#lastNoteNameDrawFrame[i] = -99999;
+        this.#bar.imageSmoothingEnabled = false;
+        this.#bar2.imageSmoothingEnabled = false;
+        this.#roll.imageSmoothingEnabled = false;
+        this.#roll2.imageSmoothingEnabled = false;
+        if (snapshot) {
+            this.#roll.drawImage(snapshot, 0, 0, snapshot.width, snapshot.height, 0, 0, this.#W, this.#ROLL_H);
+            this.#roll2.drawImage(this.#croll, 0, 0);
         }
+    }
+    resize(width, height, scale) {
+        if (scale !== undefined && Number.isFinite(scale) && scale > 0) {
+            this.#scale = scale;
+        }
+        const targetW = width ?? this.#resolveViewportWidth();
+        const targetH = height ?? this.#resolveViewportHeight();
+        this.#applyDimensions(targetW, targetH, true);
+        this.#needsAnimation = true;
     }
     setGetSettings(getSettings) {
         this.#getSettings = getSettings;
@@ -112,14 +171,14 @@ export class Renderer {
     drawOctaveLines(rollDrawHeight) {
         this.#roll.fillStyle = rgbToStr(RGB_OCTAVE_LINES);
         this.#bar.fillStyle = this.#roll.fillStyle;
-        const OCTAVE_LINE_WIDTH = 2;
+        const octaveLineWidth = this.#OCTAVE_LINE_WIDTH;
         for (let i = this.#MIN_NOTE; i <= this.#MAX_NOTE; i++) {
             if (i % 12 === 0 && i > this.#MIN_NOTE) {
                 const x = this.#W * (i - this.#MIN_NOTE) / (this.#MAX_NOTE - this.#MIN_NOTE + 1);
                 if (!this.#rollFrozen && rollDrawHeight > 0) {
-                    this.#roll.fillRect(x, 0, OCTAVE_LINE_WIDTH, rollDrawHeight);
+                    this.#roll.fillRect(x, 0, octaveLineWidth, rollDrawHeight);
                 }
-                this.#bar.fillRect(x, 0, OCTAVE_LINE_WIDTH, this.#BAR_H);
+                this.#bar.fillRect(x, 0, octaveLineWidth, this.#BAR_H);
             }
         }
     }
@@ -130,14 +189,14 @@ export class Renderer {
         return this.#needsAnimation ||
             (!this.#rollFrozen && this.#lastDrawY <= (this.#ROLL_H + 64));
     }
-    onDraw(time) {
+    onDraw(time, deltaMs) {
         const settings = this.#getSettings();
         const tonalLib = this.#tonalOverride ?? (typeof Tonal !== 'undefined' ? Tonal : null);
         this.#currentFrame++;
         this.#needsAnimation = false;
         // Clear the bar area.
         this.#bar.fillStyle = 'black';
-        this.#bar.fillRect(0, 0, this.#W, this.#H);
+        this.#bar.fillRect(0, 0, this.#W, this.#BAR_H);
         // Sub bar lines.
         this.drawSubLine(0.25);
         this.drawSubLine(0.5);
@@ -148,11 +207,12 @@ export class Renderer {
         let drawHeight = 0;
         const scrollPx = settings.scrollSpeedPx;
         const scrollFactor = settings.scrollSpeedFactor;
+        const deltaFrames = deltaMs !== undefined ? (deltaMs / (1000 / 60)) : 1;
         if (!this.#rollFrozen) {
-            this.#subpixelScroll += scrollPx;
+            this.#subpixelScroll += scrollPx * deltaFrames;
             scrollAmount = int(this.#subpixelScroll);
             this.#subpixelScroll -= scrollAmount;
-            const hlineHeight = scaleValue(2, this.#scale);
+            const hlineHeight = Math.max(1, scaleValue(2, this.#scale));
             drawHeight = Math.max(scrollAmount, hlineHeight);
             const sustainColor = getPedalColor(this.#status.damperPedal);
             const sostenutoColor = getSostenutoPedalColor(this.#status.sostenuto);
@@ -195,8 +255,10 @@ export class Renderer {
                 this.#roll.strokeStyle = this.#EXTRA_LINE_COLORS[this.#extraLineType];
                 this.#roll.setLineDash(this.#EXTRA_LINE_DASH);
                 this.#roll.lineWidth = this.#EXTRA_LINE_HEIGHT;
+                const lineY = Math.max(0, drawHeight - this.#EXTRA_LINE_HEIGHT / 2);
                 this.#roll.beginPath();
-                this.#roll.rect(0, 0, this.#W, drawHeight);
+                this.#roll.moveTo(0, lineY);
+                this.#roll.lineTo(this.#W, lineY);
                 this.#roll.stroke();
                 this.#roll.setLineDash([]);
                 this.#extraLineType = -1;
@@ -209,7 +271,7 @@ export class Renderer {
             const velocity = n.velocity;
             const color = getBarColor(velocity);
             const alpha = on ? 255 :
-                (255 - (255 * (((time - n.offTime) / 1000.0) / ALPHA_DECAY_SEC)));
+                Math.min(255, 255 - (255 * (((time - n.offTime) / 1000.0) / ALPHA_DECAY_SEC)));
             if (alpha <= 0) {
                 continue;
             }
@@ -248,7 +310,7 @@ export class Renderer {
             }
         }
         if (settings.isShowingOctaveLines) {
-            this.drawOctaveLines(scrollAmount);
+            this.drawOctaveLines(drawHeight);
         }
         if (this.#lastVlinesOn !== settings.isShowingOctaveLines) {
             this.#barAreaChanged();
@@ -281,7 +343,11 @@ export class Renderer {
         return $('#canvases').css('display') === 'none';
     }
     drawExtraLine(type) {
-        this.#extraLineType = Math.max(this.#extraLineType, type);
+        if (type < 0 || type >= this.#EXTRA_LINE_COLORS.length) {
+            return;
+        }
+        // Lower index means higher priority (0: downbeat accent > 1: main beat > 2: sub-beat > 3: audio attack).
+        this.#extraLineType = this.#extraLineType < 0 ? type : Math.min(this.#extraLineType, type);
         this.#needsAnimation = true;
         this.#onRequestAnimation?.();
     }

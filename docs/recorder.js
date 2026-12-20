@@ -35,8 +35,10 @@ export class AlwaysRecorder {
         if (!recordFilter(ev)) {
             return;
         }
-        // Add event with its original timestamp.
-        this.#events.push(ev);
+        // Enforce monotonic timestamps across multiple MIDI input devices.
+        const lastTs = this.#events.length > 0 ? this.#events[this.#events.length - 1].timestamp : ev.timestamp;
+        const normalized = ev.timestamp < lastTs ? ev.withTimestamp(lastTs) : ev.clone();
+        this.#events.push(normalized);
         // Prune old events outside the rolling time window.
         const cutoffTimestamp = this.#now() - (this.#maxSeconds * 1000);
         let i = 0;
@@ -188,6 +190,7 @@ export class Recorder {
         info("Recording started");
         this.#state = RecorderState.Recording;
         this.#events = [];
+        this.#lastEventTimestamp = 0;
         this.#isDirty = true;
         this.#callbacks.onStatusChanged?.(this.#state);
     }
@@ -200,8 +203,14 @@ export class Recorder {
     #startPlaying(pauseRightAway = false) {
         info("Playback started");
         this.#state = RecorderState.Playing;
-        this.#currentPlaybackTimestamp = 0;
-        this.#nextPlaybackIndex = 0;
+        // Preserve any non-zero seek position chosen while Idle; only rewind if already at/past the end.
+        if (this.isAfterLast || this.#currentPlaybackTimestamp >= this.#lastEventTimestamp) {
+            if (this.#currentPlaybackTimestamp > 0) {
+                this.#callbacks.onResetMidi?.();
+            }
+            this.#currentPlaybackTimestamp = 0;
+            this.#nextPlaybackIndex = 0;
+        }
         if (!pauseRightAway) {
             this.#startTimer();
         }
@@ -212,6 +221,7 @@ export class Recorder {
         info("Playback stopped");
         this.#state = RecorderState.Idle;
         this.#currentPlaybackTimestamp = 0;
+        this.#nextPlaybackIndex = 0;
         this.#callbacks.onResetMidi?.();
         this.#stopTimer();
         this.#callbacks.onStatusChanged?.(this.#state);
@@ -241,8 +251,10 @@ export class Recorder {
         }
         if (this.#events.length === 0) {
             this.#recordingStartTimestamp = ev.timestamp;
+            this.#lastEventTimestamp = 0;
         }
-        const ts = ev.timestamp - this.#recordingStartTimestamp;
+        const rawTs = ev.timestamp - this.#recordingStartTimestamp;
+        const ts = Math.max(this.#lastEventTimestamp, rawTs);
         this.#events.push(ev.withTimestamp(ts));
         this.#lastEventTimestamp = ts;
         return true;
@@ -252,6 +264,40 @@ export class Recorder {
             return;
         }
         this.adjustPlaybackPosition(-999999999);
+    }
+    /**
+     * Collects the effective non-note controller state (CC, Channel Pressure, Pitch Bend)
+     * in chronological order of each parameter's most recent update prior to endTimestamp.
+     */
+    #collectControllerState(events, endTimestamp) {
+        const latest = new Map();
+        for (const ev of events) {
+            if (ev.timestamp >= endTimestamp) {
+                break;
+            }
+            // Replay Control Change (0xBn), Channel Pressure (0xDn), and Pitch Bend (0xEn).
+            // Exclude Note On/Off (0x8n/0x9n), Poly Key Pressure (0xAn), Program Change (0xCn), and System (0xFn).
+            if (ev.status !== 0xB0 && ev.status !== 0xD0 && ev.status !== 0xE0) {
+                continue;
+            }
+            if (DEBUG) {
+                debug("Storing: ", ev.data0, ev.data1, ev.data2);
+            }
+            // CC#121 (Reset All Controllers) clears earlier CC values on the same channel.
+            if (ev.isCC && ev.data1 === 121) {
+                const channelPrefix = 0xB0 | ev.channel;
+                for (const existingKey of Array.from(latest.keys())) {
+                    if ((existingKey >> 8) === channelPrefix) {
+                        latest.delete(existingKey);
+                    }
+                }
+            }
+            const key = (ev.data0 << 8) | (ev.isCC ? ev.data1 : 0);
+            // Delete before set so Map iteration order reflects the latest event timestamp.
+            latest.delete(key);
+            latest.set(key, ev);
+        }
+        return Array.from(latest.values());
     }
     /**
      * Core seeking method for fast-forward, rewind, and scrubbing.
@@ -269,23 +315,8 @@ export class Recorder {
         let newTimestamp = oldTimestamp + deltaMilliseconds;
         newTimestamp = Math.max(0, Math.min(newTimestamp, this.#lastEventTimestamp));
         this.#callbacks.onResetMidi?.();
-        // Replay the latest non-note MIDI voice messages (0xAn..0xEn) up to the target time.
-        // Key by (data0 << 8) | data1 for control changes (0xBn), or (data0 << 8) otherwise.
-        const events = new Map();
-        for (const ev of this.#events) {
-            if (ev.timestamp >= newTimestamp) {
-                break;
-            }
-            if (ev.status < 0xA0 || ev.status >= 0xF0) {
-                continue;
-            }
-            if (DEBUG) {
-                debug("Storing: ", ev.data0, ev.data1, ev.data2);
-            }
-            const key = (ev.data0 << 8) | (ev.isCC ? ev.data1 : 0);
-            events.set(key, ev);
-        }
-        for (const ev of events.values()) {
+        const controllerEvents = this.#collectControllerState(this.#events, newTimestamp);
+        for (const ev of controllerEvents) {
             if (DEBUG) {
                 debug("Replying: ", ev.data0, ev.data1, ev.data2);
             }
@@ -348,7 +379,7 @@ export class Recorder {
         // Sort by timestamp and track rounded integer milliseconds to avoid cumulative
         // float truncation drift or negative deltas from multi-device timestamps.
         const sorted = [...this.#events].sort((a, b) => a.timestamp - b.timestamp);
-        let prevMs = Math.max(0, Math.round(sorted[0].timestamp));
+        let prevMs = 0;
         sorted.forEach((ev) => {
             debug(ev.timestamp, ev.getDataAsArray());
             const targetMs = Math.max(prevMs, Math.round(ev.timestamp));
@@ -371,18 +402,18 @@ export class Recorder {
     setEvents(events) {
         this.stopPlaying();
         this.stopRecording();
-        this.#events = events;
+        this.#events = [...events].sort((a, b) => a.timestamp - b.timestamp);
         this.#isDirty = false;
-        if (events.length === 0) {
+        if (this.#events.length === 0) {
             info("File contains no events.");
             this.#lastEventTimestamp = 0;
             this.#sections = [];
             return;
         }
-        const lastEvent = events[events.length - 1];
+        const lastEvent = this.#events[this.#events.length - 1];
         this.#lastEventTimestamp = lastEvent.timestamp;
         this.#detectSections();
-        const message = "Load completed: " + int(lastEvent.timestamp / 1000) + " seconds, " + events.length + " events";
+        const message = "Load completed: " + int(lastEvent.timestamp / 1000) + " seconds, " + this.#events.length + " events";
         info(message);
         this.moveToStart();
     }
@@ -403,6 +434,7 @@ export class Recorder {
             return;
         }
         for (const ev of this.#events) {
+            const noteKey = (ev.channel << 7) | ev.data1;
             if (ev.isNoteOn) {
                 if (notesOn.size === 0) {
                     const silenceDuration = ev.timestamp - lastNoteOffTime;
@@ -410,10 +442,10 @@ export class Recorder {
                         this.#sections.push(ev.timestamp);
                     }
                 }
-                notesOn.add(ev.data1);
+                notesOn.add(noteKey);
             }
             else if (ev.isNoteOff) {
-                notesOn.delete(ev.data1);
+                notesOn.delete(noteKey);
                 if (notesOn.size === 0) {
                     lastNoteOffTime = ev.timestamp;
                 }
@@ -473,12 +505,51 @@ export class Recorder {
         }
         const trimTimestamp = this.#currentPlaybackTimestamp;
         const firstEventIndex = this.#events.findIndex(ev => ev.timestamp >= trimTimestamp);
-        if (firstEventIndex <= 0) {
+        if (firstEventIndex === 0) {
             info("Nothing to trim before the current position.");
+            return;
+        }
+        if (firstEventIndex === -1) {
+            const trimmedCount = this.#events.length;
+            this.#events = [];
+            this.#lastEventTimestamp = 0;
+            this.#sections = [];
+            this.#isDirty = true;
+            info(`Trimmed ${trimmedCount} events.`);
+            this.moveToStart();
             return;
         }
         const trimmedEvents = this.#events.splice(0, firstEventIndex);
         info(`Trimmed ${trimmedEvents.length} events.`);
+        // Snapshot active controllers from the trimmed region and identify notes held across the cut.
+        const activeControllers = this.#collectControllerState(trimmedEvents, Infinity)
+            .map(ev => ev.withTimestamp(0));
+        const heldAcrossCut = new Set();
+        for (const ev of trimmedEvents) {
+            const noteKey = (ev.channel << 7) | ev.data1;
+            if (ev.isNoteOn) {
+                heldAcrossCut.add(noteKey);
+            }
+            else if (ev.isNoteOff) {
+                heldAcrossCut.delete(noteKey);
+            }
+        }
+        // Drop orphan NoteOffs for notes that were already held before the cut.
+        if (heldAcrossCut.size > 0) {
+            const filtered = [];
+            for (const ev of this.#events) {
+                const noteKey = (ev.channel << 7) | ev.data1;
+                if (ev.isNoteOff && heldAcrossCut.has(noteKey)) {
+                    heldAcrossCut.delete(noteKey);
+                    continue;
+                }
+                if (ev.isNoteOn) {
+                    heldAcrossCut.delete(noteKey);
+                }
+                filtered.push(ev);
+            }
+            this.#events = filtered;
+        }
         if (this.#events.length === 0) {
             this.#lastEventTimestamp = 0;
             this.#sections = [];
@@ -490,7 +561,10 @@ export class Recorder {
         for (const event of this.#events) {
             event.shiftTime(-offset);
         }
-        this.#lastEventTimestamp -= offset;
+        if (activeControllers.length > 0) {
+            this.#events.unshift(...activeControllers);
+        }
+        this.#lastEventTimestamp = this.#events[this.#events.length - 1].timestamp;
         this.#isDirty = true;
         this.#detectSections();
         this.moveToStart();

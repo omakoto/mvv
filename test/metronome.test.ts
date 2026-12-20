@@ -27,6 +27,33 @@ describe('MetronomeOptions', () => {
         expect(parsed).toBeInstanceOf(MetronomeOptions);
         expect(parsed).toEqual(opts);
     });
+
+    it('validates and clamps out-of-range or invalid values in fromJson() (M3.1)', () => {
+        const parsed = MetronomeOptions.fromJson(JSON.stringify({
+            bpm: 9999,
+            beats: 0,
+            subBeats: -5,
+            automaticIncrease: true,
+            increaseAfterBars: -1,
+            increaseAfterSeconds: 'bad',
+            increaseBpm: 999,
+            increaseMaxBpm: 1,
+            automaticDecrease: true,
+            decreaseAfterBars: 0,
+            decreaseAfterSeconds: 0,
+            decreaseBpm: -2,
+            decreaseMinBpm: 999,
+        }));
+        expect(parsed.bpm).toBe(500);
+        expect(parsed.beats).toBe(1);
+        expect(parsed.subBeats).toBe(0);
+        expect(parsed.increaseAfterBars).toBe(0);
+        expect(parsed.increaseAfterSeconds).toBe(0);
+        expect(parsed.increaseBpm).toBe(999);
+        expect(parsed.increaseMaxBpm).toBe(1);
+        expect(parsed.decreaseBpm).toBe(0);
+        expect(parsed.decreaseMinBpm).toBe(500);
+    });
 });
 
 describe('BpmManager', () => {
@@ -44,10 +71,34 @@ describe('BpmManager', () => {
         expect(same.cycle).toBe(4);
         expect(same.intervalSec).toBeCloseTo(0.5);
 
-        // Polyrhythm 4 against 3 at 120 BPM: measure = 2s, cycle = 12 -> interval = 2/12 s
+        // Polyrhythm 4 against 3 at 120 BPM: measure = 2s, cycle = lcm(4,3) = 12 -> interval = 2/12 s
         const poly = new BpmManager(makeOptions({ bpm: 120, beats: 4, subBeats: 3 }));
         expect(poly.cycle).toBe(12);
         expect(poly.intervalSec).toBeCloseTo(2 / 12);
+
+        // Non-coprime polyrhythm 6 against 4 uses lcm(6,4) = 12 instead of 24 (M3.2)
+        const nonCoprime = new BpmManager(makeOptions({ bpm: 120, beats: 6, subBeats: 4 }));
+        expect(nonCoprime.cycle).toBe(12);
+        expect(nonCoprime.intervalSec).toBeCloseTo(3 / 12);
+    });
+
+    it('does not snap manual tempo boost downward on auto-increase', () => {
+        const mgr = new BpmManager(makeOptions({
+            bpm: 100,
+            beats: 1,
+            subBeats: 1,
+            automaticIncrease: true,
+            increaseAfterBars: 1,
+            increaseBpm: 5,
+            increaseMaxBpm: 120,
+        }), () => 0);
+
+        // Manually boost above increaseMaxBpm -> auto-increase must NOT pull BPM back down to 120
+        mgr.adjustTempo(40);
+        expect(mgr.bpm).toBe(140);
+        mgr.advance(); // bar 0
+        mgr.advance(); // bar 1
+        expect(mgr.bpm).toBe(140);
     });
 
     it('adjusts tempo with clamping between 10 and 500 BPM and ignores 0', () => {
@@ -233,5 +284,32 @@ describe('Metronome', () => {
         // Calling stop when already stopped is a no-op
         metronome.stop();
         expect(tone.Transport.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('handles missing tone safely, async tone.start(), and skips past-due ticks after tab throttling (M3.2)', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+
+        // !tone null safety
+        const nullMetronome = new Metronome({ tone: null, now: () => 0 });
+        expect(() => nullMetronome.start(makeOptions({ bpm: 120, beats: 4, subBeats: 1 }))).not.toThrow();
+        expect(nullMetronome.isPlaying).toBe(false);
+
+        // Async tone.start() promise rejection is handled safely
+        const { tone, scheduledBeats } = createMockTone();
+        let resolveStart!: () => void;
+        tone.start = vi.fn(() => new Promise<void>((res) => { resolveStart = res; }));
+        const metronome = new Metronome({ tone, now: () => 0 });
+        metronome.start(makeOptions({ bpm: 120, beats: 4, subBeats: 1 }));
+        expect(scheduledBeats).toHaveLength(0);
+        resolveStart();
+        await Promise.resolve();
+        expect(scheduledBeats).toHaveLength(1);
+
+        // Background-tab throttling: if Transport.seconds is far ahead of next beat, advance past-due ticks
+        tone.Transport.seconds = 5.0; // 5s ahead of 0.5s interval
+        scheduledBeats[0]!.cb(0);
+        const lastScheduled = scheduledBeats[scheduledBeats.length - 1]!;
+        expect(lastScheduled.when).toBeGreaterThanOrEqual(5.0);
+        metronome.stop();
     });
 });

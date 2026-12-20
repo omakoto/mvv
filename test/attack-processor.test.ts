@@ -61,7 +61,7 @@ describe('AttackProcessor', () => {
         expect(postMessageSpy).not.toHaveBeenCalled();
     });
 
-    it('triggers once on positive or negative onset crossing 0.1 and requires decay before re-triggering', () => {
+    it('triggers once on onset crossing 0.1, applies hysteresis (0.05) and 35ms holdoff, and detects stereo Ch2 (M4.2)', () => {
         const proc = new AttackProcessorClass();
 
         // First onset via negative sample crossing -0.15
@@ -73,12 +73,23 @@ describe('AttackProcessor', () => {
         expect(proc.process([[new Float32Array([0.25, 0.3, 0.2])]], [], {})).toBe(true);
         expect(postMessageSpy).toHaveBeenCalledTimes(1);
 
-        // Quiet decay block resets detection eligibility
-        expect(proc.process([[new Float32Array([0.05, -0.04, 0.01])]], [], {})).toBe(true);
+        // Amplitude at 0.07 stays above releaseThreshold (0.05) -> hysteresis keeps isLoud = true
+        expect(proc.process([[new Float32Array([0.07, -0.06, 0.05])]], [], {})).toBe(true);
+        expect(proc.process([[new Float32Array([0.2, 0.0, 0.0])]], [], {})).toBe(true);
         expect(postMessageSpy).toHaveBeenCalledTimes(1);
 
-        // Second onset triggers again
-        expect(proc.process([[new Float32Array([0.0, 0.1, 0.0])]], [], {})).toBe(true);
+        // Quiet decay below 0.05 resets isLoud, but 35ms holdoff (1680 samples @ 48kHz) still blocks re-trigger
+        expect(proc.process([[new Float32Array([0.02, -0.01, 0.01])]], [], {})).toBe(true);
+        expect(proc.process([[new Float32Array([0.2, 0.0, 0.0])]], [], {})).toBe(true);
+        expect(postMessageSpy).toHaveBeenCalledTimes(1);
+
+        // Advance past 35ms holdoff (2000 quiet samples @ 48kHz)
+        expect(proc.process([[new Float32Array(2000)]], [], {})).toBe(true);
+
+        // Second onset on stereo Channel 2 (Channel 1 silent) triggers again
+        const silent = new Float32Array([0.0, 0.0, 0.0]);
+        const loudCh2 = new Float32Array([0.0, 0.12, 0.0]);
+        expect(proc.process([[silent, loudCh2]], [], {})).toBe(true);
         expect(postMessageSpy).toHaveBeenCalledTimes(2);
     });
 });

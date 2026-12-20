@@ -84,27 +84,71 @@ describe('MidiRenderingStatus', () => {
         expect(status.getLastNoteOffAgeTick(64)).toBe(2);
     });
 
-    it('tracks damper (CC 64), expression (CC 11), and sostenuto (CC 66) pedals and resets cleanly', () => {
+    it('tracks damper (CC 64) and sostenuto (CC 66) pedals, ignores CC 11, and resets cleanly (M2.2)', () => {
         const status = new MidiRenderingStatus();
 
         status.onMidiMessage(new MidiEvent(0, [0xB0, 64, 127]));
         expect(status.damperPedal).toBe(127);
 
+        // CC#11 (Expression) must NOT overwrite damperPedal
         status.onMidiMessage(new MidiEvent(10, [0xB0, 11, 80]));
-        expect(status.damperPedal).toBe(80);
+        expect(status.damperPedal).toBe(127);
 
         status.onMidiMessage(new MidiEvent(20, [0xB0, 66, 95]));
         expect(status.sostenuto).toBe(95);
 
         // Unrelated CC does not change pedals
         status.onMidiMessage(new MidiEvent(30, [0xB0, 7, 50]));
-        expect(status.damperPedal).toBe(80);
+        expect(status.damperPedal).toBe(127);
         expect(status.sostenuto).toBe(95);
 
+        // Verify reset() clears onTime/offTime too
+        status.onMidiMessage(new MidiEvent(40, [0x90, 60, 100]));
+        status.onMidiMessage(new MidiEvent(50, [0x80, 60, 0]));
         status.reset();
         expect(status.damperPedal).toBe(0);
         expect(status.sostenuto).toBe(0);
         expect(status.currentTick).toBe(0);
         expect(status.getPressedNotes()).toEqual([]);
+        expect(status.getNote(60).onTime).toBe(0);
+        expect(status.getNote(60).offTime).toBe(0);
+    });
+
+    it('tracks multi-channel unison note bitmask so releasing one channel keeps the note on (M2.1)', () => {
+        const status = new MidiRenderingStatus({ now: () => 1000 });
+
+        status.onMidiMessage(new MidiEvent(0, [0x90, 60, 90])); // ch 0 on
+        status.onMidiMessage(new MidiEvent(10, [0x91, 60, 110])); // ch 1 on
+        expect(status.getNote(60).noteOn).toBe(true);
+        expect(status.getNote(60).velocity).toBe(110);
+
+        status.onMidiMessage(new MidiEvent(20, [0x80, 60, 0])); // ch 0 off
+        expect(status.getNote(60).noteOn).toBe(true);
+
+        status.onMidiMessage(new MidiEvent(30, [0x81, 60, 0])); // ch 1 off
+        status.afterDraw(1016);
+        status.afterDraw(1032);
+        expect(status.getNote(60).noteOn).toBe(false);
+    });
+
+    it('handles CC#123 (All Notes Off per channel) and CC#121 (Reset All Controllers) (M2.3)', () => {
+        const status = new MidiRenderingStatus({ now: () => 1000 });
+
+        status.onMidiMessage(new MidiEvent(0, [0x90, 60, 100])); // ch 0
+        status.onMidiMessage(new MidiEvent(0, [0x91, 64, 100])); // ch 1
+        status.onMidiMessage(new MidiEvent(0, [0xB0, 64, 127]));
+        status.onMidiMessage(new MidiEvent(0, [0xB0, 66, 100]));
+
+        // CC#123 on channel 0 turns off note 60, leaves channel 1 note 64 on
+        status.onMidiMessage(new MidiEvent(10, [0xB0, 123, 0]));
+        status.afterDraw(1016);
+        status.afterDraw(1032);
+        expect(status.getNote(60).noteOn).toBe(false);
+        expect(status.getNote(64).noteOn).toBe(true);
+
+        // CC#121 resets damper and sostenuto pedals
+        status.onMidiMessage(new MidiEvent(20, [0xB0, 121, 0]));
+        expect(status.damperPedal).toBe(0);
+        expect(status.sostenuto).toBe(0);
     });
 });

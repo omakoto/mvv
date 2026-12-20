@@ -20,6 +20,9 @@ export interface MidiWiringCoordinator {
     toggleFullScreen(): void;
     toggleHelpScreen(): void;
     close(): void;
+    reopen?(): void;
+    onResize?(): void;
+    isActive?(): boolean;
 }
 
 export interface MidiWiringRecorder {
@@ -81,19 +84,28 @@ export function initWebMidi(
     });
 }
 
+let midiLoadGeneration = 0;
+
 export function loadMidiFile(
     file: File,
     coordinator: Pick<MidiWiringCoordinator, 'reset' | 'updateUi'>,
     recorder: Pick<MidiWiringRecorder, 'setEvents'>
 ): Promise<void> {
+    const generation = ++midiLoadGeneration;
     info("Loading from: " + file.name);
     console.log("Loading from: ", file);
-    coordinator.reset();
     return loadMidi(file).then((events) => {
+        if (generation !== midiLoadGeneration) {
+            return;
+        }
         debug("File loaded", events);
+        coordinator.reset();
         recorder.setEvents(events);
         coordinator.updateUi();
     }).catch((error) => {
+        if (generation !== midiLoadGeneration) {
+            return;
+        }
         info("Failed loading from " + file.name + ": " + error);
         console.log(error);
     });
@@ -103,12 +115,12 @@ export interface BindDomEventsOptions {
     coordinator: MidiWiringCoordinator;
     recorder: MidiWiringRecorder;
     runtimeConfig: RuntimeConfig;
-    openUrl?: (url: string, target: string) => void;
+    openUrl?: (url: string, target: string, features?: string) => void;
 }
 
 export function bindDomEvents(options: BindDomEventsOptions): void {
     const { coordinator, recorder, runtimeConfig } = options;
-    const openUrl = options.openUrl ?? ((url, target) => window.open(url, target));
+    const openUrl = options.openUrl ?? ((url, target, features) => window.open(url, target, features));
     const ebody = $('body');
 
     $(window).on('keydown', (ev) => coordinator.onKeyDown(ev.originalEvent as KeyboardEvent));
@@ -118,17 +130,29 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
     });
 
     let clearCursorTimeout: ReturnType<typeof setTimeout> | null = null;
+    let cursorVisible = false;
+    let lastMouseWakelockMs = -Infinity;
+    const MOUSE_WAKELOCK_THROTTLE_MS = 30_000;
 
     ebody.on("mousemove", function(_ev) {
+        if (!cursorVisible) {
+            ebody.css('cursor', 'default');
+            cursorVisible = true;
+        }
         if (clearCursorTimeout !== null) {
             clearTimeout(clearCursorTimeout);
         }
-        ebody.css('cursor', 'default');
         clearCursorTimeout = setTimeout(() => {
             ebody.css('cursor', 'none');
+            cursorVisible = false;
+            clearCursorTimeout = null;
         }, 3000);
 
-        coordinator.extendWakelock();
+        const now = performance.now();
+        if (now - lastMouseWakelockMs >= MOUSE_WAKELOCK_THROTTLE_MS) {
+            lastMouseWakelockMs = now;
+            coordinator.extendWakelock();
+        }
     });
 
     ebody.on("drop", function(ev) {
@@ -145,7 +169,10 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
     });
 
     $("#open_file").on("change", (ev) => {
-        const file = (ev.target as HTMLInputElement).files?.[0];
+        const input = ev.target as HTMLInputElement;
+        const file = input.files?.[0];
+        // Reset value so selecting the same file again still fires the change event.
+        input.value = '';
         if (!file) {
             return; // canceled
         }
@@ -157,7 +184,7 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
         coordinator.toggleFullScreen();
     });
     $('#source').on('click', (_ev) => {
-        openUrl("https://github.com/omakoto/mvv", "source");
+        openUrl("https://github.com/omakoto/mvv", "source", "noopener,noreferrer");
     });
 
     $('#help_close, #help_overlay').on('click', (_ev) => {
@@ -166,15 +193,15 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
 
     $(document).on('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-            coordinator.extendWakelock();
+            if (!coordinator.isActive || coordinator.isActive()) {
+                coordinator.extendWakelock();
+            }
         }
     });
 
-    // Record last touch timestamp to distinguish touch taps from desktop mouse hovers for tooltips.
-    let lastTouchTime = 0;
-    document.addEventListener('touchstart', () => {
-        lastTouchTime = Date.now();
-    }, true);
+    $(window).on('resize', () => {
+        coordinator.onResize?.();
+    });
 
     $(window).on('beforeunload', (ev) => {
         if (!recorder.isDirty) {
@@ -191,20 +218,6 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
     $(window).on('load', () => {
         $('body').trigger('focus');
 
-        if (typeof ($(document) as any).tooltip === 'function') {
-            $(document).tooltip({
-                open: function(_event, ui) {
-                    if (Date.now() - lastTouchTime < 500) {
-                        setTimeout(function() {
-                            $(ui.tooltip).fadeOut('fast');
-                        }, 1000);
-                    }
-                },
-                show: { effect: "fade", duration: 100 },
-                hide: { effect: "fade", duration: 100 },
-            });
-        }
-
         if (runtimeConfig.lowPerfMode) {
             $('#bottom_mask').css('display', 'none');
             $('#bottom_mask_opaque').css('display', 'block');
@@ -213,5 +226,12 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
 
     $(window).on('pagehide', () => {
         coordinator.close();
+    });
+
+    $(window).on('pageshow', (ev) => {
+        const orig = ev.originalEvent as PageTransitionEvent | undefined;
+        if (orig?.persisted) {
+            coordinator.reopen?.();
+        }
     });
 }

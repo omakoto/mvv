@@ -7,7 +7,7 @@
 import { info } from './util.js';
 export class AudioProcessor {
     #state = 'idle';
-    #aborted = false;
+    #session = 0;
     #audioContext = null;
     #source = null;
     #workletNode = null;
@@ -31,24 +31,30 @@ export class AudioProcessor {
             info("Audio processor already running.");
             return;
         }
+        const session = ++this.#session;
         this.#state = 'starting';
-        this.#aborted = false;
         let stream = null;
         let audioContext = null;
         try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-            if (this.#aborted) {
+            if (session !== this.#session) {
                 this.#stopStream(stream);
-                this.#state = 'idle';
                 return;
             }
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
             audioContext = new AudioCtx();
+            if (audioContext.state === 'suspended' && typeof audioContext.resume === 'function') {
+                await audioContext.resume();
+                if (session !== this.#session) {
+                    this.#stopStream(stream);
+                    audioContext.close().catch(() => { });
+                    return;
+                }
+            }
             await audioContext.audioWorklet.addModule('attack-processor.js');
-            if (this.#aborted) {
+            if (session !== this.#session) {
                 this.#stopStream(stream);
                 audioContext.close().catch(() => { });
-                this.#state = 'idle';
                 return;
             }
             const workletNode = new AudioWorkletNode(audioContext, 'attack-processor');
@@ -72,15 +78,15 @@ export class AudioProcessor {
             if (audioContext) {
                 audioContext.close().catch(() => { });
             }
-            this.#state = 'idle';
-            console.error("Error starting audio processor:", err);
-            info("Could not start audio recording. Please grant microphone permission.");
+            if (session === this.#session) {
+                this.#state = 'idle';
+                console.error("Error starting audio processor:", err);
+                info("Could not start audio recording. Please grant microphone permission.");
+            }
         }
     }
     stop() {
-        if (this.#state === 'starting') {
-            this.#aborted = true;
-        }
+        this.#session++;
         if (this.#source) {
             if (typeof this.#source.disconnect === 'function') {
                 this.#source.disconnect();
@@ -104,7 +110,7 @@ export class AudioProcessor {
                 info("Audio recording and analysis stopped.");
             }).catch(() => { });
         }
-        else if (this.#state !== 'starting') {
+        else {
             this.#state = 'idle';
         }
     }
