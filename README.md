@@ -19,10 +19,11 @@ TODO: Screenshot is stale, take a new one
 - **Chord Analysis:** Real-time chord detection and naming (powered by [Tonal](https://github.com/tonaljs/tonal)).
 - **Note Names:** Toggleable note name overlays with support for both sharps (♯) and flats (♭).
 - **Pedal Tracking:** Visual feedback for Damper (Sustain) and Sostenuto pedals.
+- **Expression Control:** Supports expression MIDI CC (e.g., for digital wind instruments).
 
 ### ⏺️ Recording & Playback
 - **MIDI Recording:** Record your performance and save it as a standard `*.mid` file.
-- **MIDI Playback:** Load and play back existing MIDI files with adjustable speed (0.125x to 8x).
+- **MIDI Playback:** Load and play back existing MIDI files with adjustable speed (0.125x to 16x).
 - **"Always Recording":** Automatically records all MIDI input for up to 20 minutes. Hit 'B' to move the recent buffer into the recording for playback or saving.
 - **Trim & Sections:** Trim recordings and navigate between section markers.
 

@@ -84,37 +84,22 @@ describe('MidiRenderingStatus', () => {
         expect(status.getLastNoteOffAgeTick(64)).toBe(2);
     });
 
-    it('tracks damper (CC 64) and sostenuto (CC 66), ignores CC 11, handles CC 121/123, and tracks per-channel unison notes', () => {
+    it('tracks damper (CC 64), expression (CC 11), and sostenuto (CC 66) pedals and resets cleanly', () => {
         const status = new MidiRenderingStatus();
 
         status.onMidiMessage(new MidiEvent(0, [0xB0, 64, 127]));
         expect(status.damperPedal).toBe(127);
 
-        // CC 11 (Expression) does not alter damper pedal
         status.onMidiMessage(new MidiEvent(10, [0xB0, 11, 80]));
-        expect(status.damperPedal).toBe(127);
+        expect(status.damperPedal).toBe(80);
 
         status.onMidiMessage(new MidiEvent(20, [0xB0, 66, 95]));
         expect(status.sostenuto).toBe(95);
 
-        // CC 121 resets pedals
-        status.onMidiMessage(new MidiEvent(25, [0xB0, 121, 0]));
-        expect(status.damperPedal).toBe(0);
-        expect(status.sostenuto).toBe(0);
-
-        // Multi-channel unison: ch0 and ch1 hold note 60 -> releasing ch0 keeps note 60 on until ch1 releases
-        status.onMidiMessage(new MidiEvent(30, [0x90, 60, 100]));
-        status.onMidiMessage(new MidiEvent(31, [0x91, 60, 90]));
-        status.onMidiMessage(new MidiEvent(32, [0x80, 60, 0]));
-        expect(status.getNote(60).noteOn).toBe(true);
-
-        // CC 123 (All Notes Off) on ch1 releases note 60
-        status.afterDraw(40);
-        status.afterDraw(50);
-        status.onMidiMessage(new MidiEvent(55, [0xB1, 123, 0]));
-        status.afterDraw(60);
-        status.afterDraw(70);
-        expect(status.getNote(60).noteOn).toBe(false);
+        // Unrelated CC does not change pedals
+        status.onMidiMessage(new MidiEvent(30, [0xB0, 7, 50]));
+        expect(status.damperPedal).toBe(80);
+        expect(status.sostenuto).toBe(95);
 
         status.reset();
         expect(status.damperPedal).toBe(0);

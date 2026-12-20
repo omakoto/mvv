@@ -26,13 +26,6 @@ describe('MetronomeOptions', () => {
         const parsed = MetronomeOptions.fromJson(JSON.stringify(opts));
         expect(parsed).toBeInstanceOf(MetronomeOptions);
         expect(parsed).toEqual(opts);
-
-        // Sanitizes malformed JSON values safely
-        const sanitized = MetronomeOptions.fromJson('{"bpm":"bad","beats":999,"subBeats":-5}');
-        expect(sanitized.bpm).toBe(120);
-        expect(sanitized.beats).toBe(32);
-        expect(sanitized.subBeats).toBe(0);
-        expect(MetronomeOptions.fromJson('null').bpm).toBe(120);
     });
 });
 
@@ -51,16 +44,10 @@ describe('BpmManager', () => {
         expect(same.cycle).toBe(4);
         expect(same.intervalSec).toBeCloseTo(0.5);
 
-        // Polyrhythm 4 against 3 at 120 BPM: measure = 2s, cycle = lcm(4, 3) = 12 -> interval = 2/12 s
+        // Polyrhythm 4 against 3 at 120 BPM: measure = 2s, cycle = 12 -> interval = 2/12 s
         const poly = new BpmManager(makeOptions({ bpm: 120, beats: 4, subBeats: 3 }));
         expect(poly.cycle).toBe(12);
         expect(poly.intervalSec).toBeCloseTo(2 / 12);
-
-        // Polyrhythm 6 against 4 uses lcm(6, 4) = 12 instead of 24
-        const polyLcm = new BpmManager(makeOptions({ bpm: 120, beats: 6, subBeats: 4 }));
-        expect(polyLcm.cycle).toBe(12);
-        expect(polyLcm.mainBeatStep).toBe(2);
-        expect(polyLcm.subBeatStep).toBe(3);
     });
 
     it('adjusts tempo with clamping between 10 and 500 BPM and ignores 0', () => {

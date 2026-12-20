@@ -1,24 +1,24 @@
-/**
- * @file scripts/build.js
- * @description Builds MVV by compiling TypeScript from src/ into docs/ and copying
- * static assets, vendored libraries, and local jQuery for self-contained offline operation.
- */
-
-const { execFileSync } = require('child_process');
+const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
 const rootDir = path.resolve(__dirname, '..');
+
+// Helper to resolve paths from root
 const fromRoot = (...args) => path.join(rootDir, ...args);
-const excludeBackupFiles = (src) => !src.endsWith('~');
 
 console.log('Building MVV...');
 
 try {
-  // 1. Verify local TypeScript compiler is installed
-  const tscScript = fromRoot('node_modules', 'typescript', 'bin', 'tsc');
-  if (!fs.existsSync(tscScript)) {
-    throw new Error('Local TypeScript compiler not found. Run "npm install" first.');
+  // 1. Clean up temporary files
+  const resDir = fromRoot('src', 'res');
+  if (fs.existsSync(resDir)) {
+    const files = fs.readdirSync(resDir);
+    for (const file of files) {
+      if (file.endsWith('~')) {
+        fs.unlinkSync(path.join(resDir, file));
+      }
+    }
   }
 
   // 2. Recreate docs directory
@@ -30,49 +30,46 @@ try {
 
   // 3. Compile TypeScript
   console.log('Running TypeScript compiler (tsc)...');
-  execFileSync(process.execPath, [tscScript], { stdio: 'inherit', cwd: rootDir });
+  execSync('npx tsc', { stdio: 'inherit', cwd: rootDir });
 
-  // 4. Copy static assets and library files (filtering out editor backup *~ files)
+  // 4. Copy static assets and library files
   console.log('Copying static assets...');
 
+  // Copy LICENSE
   fs.cpSync(fromRoot('LICENSE'), fromRoot('docs', 'LICENSE'), { force: true });
 
+  // Copy HTML and CSS files from src/
   const srcFiles = fs.readdirSync(fromRoot('src'));
   for (const file of srcFiles) {
-    if ((file.endsWith('.html') || file.endsWith('.css')) && !file.endsWith('~')) {
+    if (file.endsWith('.html') || file.endsWith('.css')) {
       fs.cpSync(fromRoot('src', file), fromRoot('docs', file), { force: true });
     }
   }
 
-  const resSrc = fromRoot('src', 'res');
-  if (fs.existsSync(resSrc)) {
-    fs.cpSync(resSrc, fromRoot('docs', 'res'), { recursive: true, force: true, filter: excludeBackupFiles });
+  // Copy popbox
+  const popboxSrc = fromRoot('src', 'popbox');
+  if (fs.existsSync(popboxSrc)) {
+    fs.cpSync(popboxSrc, fromRoot('docs', 'popbox'), { recursive: true, force: true });
   }
 
+  // Copy res
+  const resSrc = fromRoot('src', 'res');
+  if (fs.existsSync(resSrc)) {
+    fs.cpSync(resSrc, fromRoot('docs', 'res'), { recursive: true, force: true });
+  }
+
+  // Copy js/* files to docs/
   const jsDir = fromRoot('js');
   if (fs.existsSync(jsDir)) {
     const jsFiles = fs.readdirSync(jsDir);
     for (const file of jsFiles) {
-      if (!file.endsWith('~')) {
-        fs.cpSync(path.join(jsDir, file), fromRoot('docs', file), {
-          recursive: true,
-          force: true,
-          filter: excludeBackupFiles,
-        });
-      }
+      fs.cpSync(path.join(jsDir, file), fromRoot('docs', file), { recursive: true, force: true });
     }
   }
 
-  // Bundle jQuery locally so MVV works completely offline without external CDNs
-  const jqueryMin = fromRoot('node_modules', 'jquery', 'dist', 'jquery.min.js');
-  if (!fs.existsSync(jqueryMin)) {
-    throw new Error('jquery.min.js not found in node_modules. Run "npm install" first.');
-  }
-  fs.cpSync(jqueryMin, fromRoot('docs', 'jquery.min.js'), { force: true });
-
   // Copy source .ts files to docs/src/ and rewrite source maps to resolve under docs/ web root
   for (const file of srcFiles) {
-    if (file.endsWith('.ts') && !file.endsWith('~')) {
+    if (file.endsWith('.ts')) {
       fs.cpSync(fromRoot('src', file), fromRoot('docs', 'src', file), { force: true });
     }
   }

@@ -10,28 +10,6 @@ import { DEBUG, info } from './util.js';
 
 declare const Tone: any;
 
-function gcd(a: number, b: number): number {
-    let x = Math.abs(Math.floor(a));
-    let y = Math.abs(Math.floor(b));
-    while (y !== 0) {
-        const t = x % y;
-        x = y;
-        y = t;
-    }
-    return x || 1;
-}
-
-function lcm(a: number, b: number): number {
-    return Math.abs(Math.floor(a) * Math.floor(b)) / gcd(a, b);
-}
-
-function clampFiniteInt(val: unknown, fallback: number, min: number, max: number): number {
-    if (typeof val !== 'number' || !Number.isFinite(val)) {
-        return fallback;
-    }
-    return Math.min(max, Math.max(min, Math.floor(val)));
-}
-
 export class MetronomeOptions {
     bpm: number = 120;
     beats: number = 4;
@@ -57,26 +35,9 @@ export class MetronomeOptions {
 
     static fromJson(json: string): MetronomeOptions {
         const obj = JSON.parse(json);
+
         const copy = new MetronomeOptions();
-        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-            return copy;
-        }
-        const rec = obj as Record<string, unknown>;
-        copy.bpm = clampFiniteInt(rec.bpm, copy.bpm, 10, 500);
-        copy.beats = clampFiniteInt(rec.beats, copy.beats, 1, 32);
-        copy.subBeats = clampFiniteInt(rec.subBeats, copy.subBeats, 0, 32);
-
-        copy.automaticIncrease = Boolean(rec.automaticIncrease);
-        copy.increaseAfterBars = clampFiniteInt(rec.increaseAfterBars, copy.increaseAfterBars, 0, 999);
-        copy.increaseAfterSeconds = clampFiniteInt(rec.increaseAfterSeconds, copy.increaseAfterSeconds, 0, 999);
-        copy.increaseBpm = clampFiniteInt(rec.increaseBpm, copy.increaseBpm, 0, 999);
-        copy.increaseMaxBpm = clampFiniteInt(rec.increaseMaxBpm, copy.increaseMaxBpm, 0, 500);
-
-        copy.automaticDecrease = Boolean(rec.automaticDecrease);
-        copy.decreaseAfterBars = clampFiniteInt(rec.decreaseAfterBars, copy.decreaseAfterBars, 0, 999);
-        copy.decreaseAfterSeconds = clampFiniteInt(rec.decreaseAfterSeconds, copy.decreaseAfterSeconds, 0, 999);
-        copy.decreaseBpm = clampFiniteInt(rec.decreaseBpm, copy.decreaseBpm, 0, 999);
-        copy.decreaseMinBpm = clampFiniteInt(rec.decreaseMinBpm, copy.decreaseMinBpm, 0, 500);
+        Object.assign(copy, obj);
         return copy;
     }
 }
@@ -111,7 +72,7 @@ export class BpmManager {
             this.#subBeats = 1;
         }
 
-        this.#cycle = lcm(this.#beats, this.#subBeats);
+        this.#cycle = this.#beats * this.#subBeats;
 
         this.#updateInterval();
 
@@ -144,14 +105,6 @@ export class BpmManager {
 
     get subBeats(): number {
         return this.#subBeats;
-    }
-
-    get mainBeatStep(): number {
-        return this.#cycle / this.#beats;
-    }
-
-    get subBeatStep(): number {
-        return this.#cycle / this.#subBeats;
     }
 
     get intervalSec(): number {
@@ -300,10 +253,6 @@ export class Metronome {
             return;
         }
         const tone = this.#getTone();
-        if (!tone) {
-            info("Audio engine (Tone.js) is not available");
-            return;
-        }
         this.#ensureSynth(tone);
 
         console.log("Metronome start: options=", opts);
@@ -313,27 +262,11 @@ export class Metronome {
         const session = ++this.#session;
         this.#playing = true;
 
-        const launchTransport = () => {
-            if (!this.#playing || session !== this.#session) {
-                return;
-            }
-            tone.Transport.cancel();
-            tone.Transport.seconds = 0;
-            tone.Transport.start();
-            tone.Transport.scheduleOnce((time: any) => this.#beat(time, session), "+0");
-        };
-
-        const startPromise = tone.start();
-        if (startPromise && typeof startPromise.then === 'function') {
-            startPromise.then(launchTransport, (err: unknown) => {
-                console.error("Failed to start Tone.js audio context:", err);
-                if (session === this.#session) {
-                    this.#playing = false;
-                }
-            });
-        } else {
-            launchTransport();
-        }
+        tone.start();
+        tone.Transport.cancel();
+        tone.Transport.seconds = 0;
+        tone.Transport.start();
+        tone.Transport.scheduleOnce((time: any) => this.#beat(time, session), "+0");
     }
 
     #beat(time: any, session: number): void {
@@ -341,9 +274,6 @@ export class Metronome {
             return;
         }
         const tone = this.#getTone();
-        if (!tone) {
-            return;
-        }
         const bpmm = this.#bpmm!;
         const pos = bpmm.posInCycle;
 
@@ -351,13 +281,13 @@ export class Metronome {
 
         let lineType = -1;
 
-        if (bpmm.subBeats > 1 && ((pos % bpmm.subBeatStep) === 0)) {
+        if (bpmm.subBeats > 1 && ((pos % bpmm.beats) === 0)) {
             lineType = 2;
 
             const note = (pos === 0) ? "E6" : "E5";
             this.#synth.triggerAttackRelease(note, 0.05, time, 0.8);
         }
-        if ((pos % bpmm.mainBeatStep) === 0) {
+        if ((pos % bpmm.subBeats) === 0) {
             lineType = 1;
 
             const note = accent ? "A5" : "A4";
@@ -377,14 +307,9 @@ export class Metronome {
             }, time);
         }
 
-        // Schedule the next beat tick, skipping past-due intervals if the tab was throttled.
+        // Schedule the next beat tick.
         bpmm.advance();
         this.#nextTime += bpmm.intervalSec;
-        const transportSec = typeof tone.Transport.seconds === 'number' ? tone.Transport.seconds : 0;
-        if (this.#nextTime < transportSec) {
-            const missed = Math.floor((transportSec - this.#nextTime) / bpmm.intervalSec) + 1;
-            this.#nextTime += missed * bpmm.intervalSec;
-        }
         tone.Transport.scheduleOnce((nextTime: any) => this.#beat(nextTime, session), this.#nextTime);
     }
 
@@ -396,9 +321,6 @@ export class Metronome {
         this.#session++;
 
         const tone = this.#getTone();
-        if (!tone) {
-            return;
-        }
         tone.Transport.stop();
         tone.Transport.cancel();
     }

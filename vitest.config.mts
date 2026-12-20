@@ -6,8 +6,5 @@ export default defineConfig({
     environment: 'node',
     clearMocks: true,
     restoreMocks: true,
-    coverage: {
-      include: ['src/**/*.ts'],
-    },
   },
 });

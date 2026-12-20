@@ -81,28 +81,19 @@ export function initWebMidi(
     });
 }
 
-let midiLoadGeneration = 0;
-
 export function loadMidiFile(
     file: File,
     coordinator: Pick<MidiWiringCoordinator, 'reset' | 'updateUi'>,
     recorder: Pick<MidiWiringRecorder, 'setEvents'>
 ): Promise<void> {
-    const generation = ++midiLoadGeneration;
     info("Loading from: " + file.name);
     console.log("Loading from: ", file);
+    coordinator.reset();
     return loadMidi(file).then((events) => {
-        if (generation !== midiLoadGeneration) {
-            return; // Discard stale completion if another load started meanwhile.
-        }
         debug("File loaded", events);
-        coordinator.reset();
         recorder.setEvents(events);
         coordinator.updateUi();
     }).catch((error) => {
-        if (generation !== midiLoadGeneration) {
-            return;
-        }
         info("Failed loading from " + file.name + ": " + error);
         console.log(error);
     });
@@ -112,46 +103,29 @@ export interface BindDomEventsOptions {
     coordinator: MidiWiringCoordinator;
     recorder: MidiWiringRecorder;
     runtimeConfig: RuntimeConfig;
-    renderer?: { resize(): void };
     openUrl?: (url: string, target: string) => void;
 }
 
 export function bindDomEvents(options: BindDomEventsOptions): void {
-    const { coordinator, recorder, runtimeConfig, renderer } = options;
-    const openUrl = options.openUrl ?? ((url, target) => window.open(url, target, 'noopener,noreferrer'));
+    const { coordinator, recorder, runtimeConfig } = options;
+    const openUrl = options.openUrl ?? ((url, target) => window.open(url, target));
     const ebody = $('body');
 
     $(window).on('keydown', (ev) => coordinator.onKeyDown(ev.originalEvent as KeyboardEvent));
-
-    if (renderer) {
-        $(window).on('resize', () => renderer.resize());
-    }
 
     ebody.on("dragover", function(ev) {
         ev.preventDefault();
     });
 
     let clearCursorTimeout: ReturnType<typeof setTimeout> | null = null;
-    let cursorHidden = false;
-    let lastMouseMoveMs = -Infinity;
 
     ebody.on("mousemove", function(_ev) {
-        const now = Date.now();
-        if (!cursorHidden && (now - lastMouseMoveMs) < 250) {
-            return;
-        }
-        lastMouseMoveMs = now;
         if (clearCursorTimeout !== null) {
             clearTimeout(clearCursorTimeout);
         }
-        if (cursorHidden || ebody.css('cursor') !== 'default') {
-            ebody.css('cursor', 'default');
-            cursorHidden = false;
-        }
+        ebody.css('cursor', 'default');
         clearCursorTimeout = setTimeout(() => {
             ebody.css('cursor', 'none');
-            cursorHidden = true;
-            clearCursorTimeout = null;
         }, 3000);
 
         coordinator.extendWakelock();
@@ -171,10 +145,7 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
     });
 
     $("#open_file").on("change", (ev) => {
-        const input = ev.target as HTMLInputElement;
-        const file = input.files?.[0];
-        // Reset input value so selecting the same file again still triggers 'change'.
-        input.value = '';
+        const file = (ev.target as HTMLInputElement).files?.[0];
         if (!file) {
             return; // canceled
         }
@@ -199,6 +170,12 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
         }
     });
 
+    // Record last touch timestamp to distinguish touch taps from desktop mouse hovers for tooltips.
+    let lastTouchTime = 0;
+    document.addEventListener('touchstart', () => {
+        lastTouchTime = Date.now();
+    }, true);
+
     $(window).on('beforeunload', (ev) => {
         if (!recorder.isDirty) {
             return;
@@ -213,6 +190,20 @@ export function bindDomEvents(options: BindDomEventsOptions): void {
 
     $(window).on('load', () => {
         $('body').trigger('focus');
+
+        if (typeof ($(document) as any).tooltip === 'function') {
+            $(document).tooltip({
+                open: function(_event, ui) {
+                    if (Date.now() - lastTouchTime < 500) {
+                        setTimeout(function() {
+                            $(ui.tooltip).fadeOut('fast');
+                        }, 1000);
+                    }
+                },
+                show: { effect: "fade", duration: 100 },
+                hide: { effect: "fade", duration: 100 },
+            });
+        }
 
         if (runtimeConfig.lowPerfMode) {
             $('#bottom_mask').css('display', 'none');

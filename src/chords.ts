@@ -39,12 +39,11 @@ const CHORD_DEFINITIONS_PRIMARY: Record<string, number[]> = {
     'M': [0, 4, 7],         // Major
     'm': [0, 3, 7],         // Minor
     'dim': [0, 3, 6],       // Diminished
-    'aug': [0, 4, 8],       // Augmented
     '7': [0, 4, 7, 10],     // Dominant 7th
     'M7': [0, 4, 7, 11],    // Major 7th
     'm7': [0, 3, 7, 10],    // Minor 7th
     'dim7': [0, 3, 6, 9],   // Diminished 7th
-    'm7b5': [0, 3, 6, 10],  // Half-diminished 7th (Minor 7th flat 5)
+    'm7♭5': [0, 3, 6, 10],  // Half-diminished 7th (Minor 7th flat 5)
 };
 
 const CHORD_DEFINITIONS_SECONDARY: Record<string, number[]> = {
@@ -143,7 +142,7 @@ function analyzeChordFallback(notes: number[], sharp: boolean): string | null {
         return null;
     }
     
-    const pitchClasses = [...new Set(notes.map(note => ((note % 12) + 12) % 12))].sort((a, b) => a - b);
+    const pitchClasses = [...new Set(notes.map(note => note % 12))].sort((a, b) => a - b);
     if (pitchClasses.length < 2) {
         return null;
     }

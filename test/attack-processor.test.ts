@@ -61,11 +61,11 @@ describe('AttackProcessor', () => {
         expect(postMessageSpy).not.toHaveBeenCalled();
     });
 
-    it('triggers once on positive/negative onset across any channel, enforces hysteresis and holdoff, and re-triggers after decay', () => {
+    it('triggers once on positive or negative onset crossing 0.1 and requires decay before re-triggering', () => {
         const proc = new AttackProcessorClass();
 
-        // First onset via channel 2 (Right input) negative sample crossing -0.15
-        expect(proc.process([[new Float32Array(128), new Float32Array([0.01, -0.15, 0.02])]], [], {})).toBe(true);
+        // First onset via negative sample crossing -0.15
+        expect(proc.process([[new Float32Array([0.01, -0.15, 0.02])]], [], {})).toBe(true);
         expect(postMessageSpy).toHaveBeenCalledTimes(1);
         expect(postMessageSpy).toHaveBeenCalledWith({ type: 'attack' });
 
@@ -73,18 +73,11 @@ describe('AttackProcessor', () => {
         expect(proc.process([[new Float32Array([0.25, 0.3, 0.2])]], [], {})).toBe(true);
         expect(postMessageSpy).toHaveBeenCalledTimes(1);
 
-        // Brief zero-crossing dip within the 35ms holdoff must NOT allow chatter re-trigger
-        expect(proc.process([[new Float32Array(128).fill(0.0)]], [], {})).toBe(true);
-        expect(proc.process([[new Float32Array([0.0, 0.12, 0.0])]], [], {})).toBe(true);
+        // Quiet decay block resets detection eligibility
+        expect(proc.process([[new Float32Array([0.05, -0.04, 0.01])]], [], {})).toBe(true);
         expect(postMessageSpy).toHaveBeenCalledTimes(1);
 
-        // Advance quiet samples past the 35ms holdoff (1680 samples at 48kHz) below releaseThreshold (0.05)
-        for (let i = 0; i < 15; i++) {
-            expect(proc.process([[new Float32Array(128).fill(0.02)]], [], {})).toBe(true);
-        }
-        expect(postMessageSpy).toHaveBeenCalledTimes(1);
-
-        // Second onset after decay + holdoff triggers again
+        // Second onset triggers again
         expect(proc.process([[new Float32Array([0.0, 0.1, 0.0])]], [], {})).toBe(true);
         expect(postMessageSpy).toHaveBeenCalledTimes(2);
     });

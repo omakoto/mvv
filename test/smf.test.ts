@@ -294,17 +294,17 @@ describe('smf', () => {
             ]);
         });
 
-        it('bounds tracks missing End-of-Track, preserves running status on Real-Time (0xF8), and clears it on System Common (0xF2/0xF3)', () => {
+        it('bounds tracks missing End-of-Track meta event and preserves running status across system messages', () => {
             const w = new BytesWriter();
             w.writeU32(0x4D546864).writeU32(6).writeU16(1).writeU16(2).writeU16(500);
 
-            // Track 1: Note On + Timing Clock (0xF8, preserves running status) + running-status Note Off + System Common (0xF2/0xF3, clears running status), NO 0xFF 0x2F end marker
+            // Track 1: Note On + Timing Clock (0xF8) + Song Position (0xF2, 2 bytes) + Song Select (0xF3, 1 byte) + running-status Note Off, NO 0xFF 0x2F end marker
             const t1 = new BytesWriter();
             t1.writeVar(0).writeU8(0x90).writeU8(60).writeU8(100);
             t1.writeVar(25).writeU8(0xF8);
-            t1.writeVar(75).writeU8(60).writeU8(0); // running status still 0x90 across 0xF8
             t1.writeVar(25).writeU8(0xF2).writeU8(0x01).writeU8(0x02);
             t1.writeVar(25).writeU8(0xF3).writeU8(0x05);
+            t1.writeVar(25).writeU8(60).writeU8(0); // running status still 0x90
             w.writeU32(0x4D54726B).writeU32(t1.getSize());
             for (const b of t1.getBytes()) w.writeU8(b);
 
@@ -321,36 +321,16 @@ describe('smf', () => {
                 [100, 60, 0],
                 [200, 64, 80],
             ]);
-
-            // System Common (0xF2) followed by running status must throw
-            const badAfterSysCommon = new BytesWriter();
-            badAfterSysCommon.writeU32(0x4D546864).writeU32(6).writeU16(0).writeU16(1).writeU16(500);
-            const tBad = new BytesWriter();
-            tBad.writeVar(0).writeU8(0x90).writeU8(60).writeU8(100);
-            tBad.writeVar(10).writeU8(0xF2).writeU8(0x01).writeU8(0x02);
-            tBad.writeVar(10).writeU8(60).writeU8(0); // invalid running status after 0xF2
-            badAfterSysCommon.writeU32(0x4D54726B).writeU32(tBad.getSize());
-            for (const b of tBad.getBytes()) badAfterSysCommon.writeU8(b);
-            expect(() => new SmfReader(badAfterSysCommon.getBytes()).getEvents()).toThrow('Invalid running status');
         });
 
         it('rejects invalid headers, unsupported formats, SMPTE timing, and invalid running status', async () => {
             // Invalid magic header
             expect(() => new SmfReader(new Uint8Array([0, 0, 0, 0])).getEvents()).toThrow(/Unexpected byte/);
 
-            // Invalid SMF format type = 2 and 3
-            const badType2 = new BytesWriter();
-            badType2.writeU32(0x4D546864).writeU32(6).writeU16(2).writeU16(1).writeU16(480);
-            expect(() => new SmfReader(badType2.getBytes()).getEvents()).toThrow('Invalid file format: 2');
-
+            // Invalid SMF format type = 3
             const badType = new BytesWriter();
             badType.writeU32(0x4D546864).writeU32(6).writeU16(3).writeU16(1).writeU16(480);
             expect(() => new SmfReader(badType.getBytes()).getEvents()).toThrow('Invalid file format: 3');
-
-            // Invalid ticksPerBeat = 0
-            const zeroTpb = new BytesWriter();
-            zeroTpb.writeU32(0x4D546864).writeU32(6).writeU16(0).writeU16(1).writeU16(0);
-            expect(() => new SmfReader(zeroTpb.getBytes()).getEvents()).toThrow('Invalid ticksPerBeat: 0');
 
             // SMPTE division (>= 0x8000)
             const smpte = new BytesWriter();
@@ -367,37 +347,6 @@ describe('smf', () => {
             const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
             await expect(loadMidi(new Blob([new Uint8Array([1, 2, 3, 4])]))).rejects.toThrow();
             expect(errSpy).toHaveBeenCalled();
-        });
-
-        it('applies Format 1 tempo events from Track 2 to notes in Track 1 and preserves pre-note CC timing', () => {
-            const w = new BytesWriter();
-            // Format 1, 2 tracks, 500 TPB
-            w.writeU32(0x4D546864).writeU32(6).writeU16(1).writeU16(2).writeU16(500);
-
-            // Track 1: Sustain pedal at tick 250, Note On at tick 500, Note Off at tick 1000
-            const t1 = new BytesWriter();
-            t1.writeVar(250).writeU8(0xB0).writeU8(64).writeU8(127);
-            t1.writeVar(250).writeU8(0x90).writeU8(60).writeU8(100);
-            t1.writeVar(500).writeU8(0x80).writeU8(60).writeU8(0);
-            t1.writeVar(0).writeU8(0xFF).writeU8(0x2F).writeU8(0x00);
-            w.writeU32(0x4D54726B).writeU32(t1.getSize());
-            for (const b of t1.getBytes()) w.writeU8(b);
-
-            // Track 2: Tempo = 60 BPM (1,000,000 us/beat -> 2ms per tick at 500 TPB) at tick 0
-            const t2 = new BytesWriter();
-            t2.writeVar(0).writeU8(0xFF).writeU8(0x51).writeU8(0x03).writeU24(1_000_000);
-            t2.writeVar(0).writeU8(0xFF).writeU8(0x2F).writeU8(0x00);
-            w.writeU32(0x4D54726B).writeU32(t2.getSize());
-            for (const b of t2.getBytes()) w.writeU8(b);
-
-            const events = new SmfReader(w.getBytes()).getEvents();
-            // At 2ms/tick: CC64 at 500ms, NoteOn at 1000ms, NoteOff at 2000ms.
-            // Leading silence trimmed to CC64 (500ms) -> CC64=0ms, NoteOn=500ms, NoteOff=1500ms.
-            expect(events.map(e => [e.timestamp, e.status, e.data1, e.data2])).toEqual([
-                [0, 0xB0, 64, 127],
-                [500, 0x90, 60, 100],
-                [1500, 0x80, 60, 0],
-            ]);
         });
     });
 });

@@ -33,7 +33,6 @@ export class MidiRenderingNoteStatus {
 export class MidiRenderingStatus {
     #tick = 0;
     #notes = [];
-    #channelMasks = new Uint16Array(NOTES_COUNT);
     #damperPedal = 0;
     #sostenuto = 0;
     #onNoteCountInTick = 0;
@@ -57,33 +56,23 @@ export class MidiRenderingStatus {
         const status = ev.status;
         const data1 = ev.data1;
         const data2 = ev.data2;
-        const chBit = 1 << ev.channel;
         if (ev.isNoteOn) {
-            if (data1 < 0 || data1 >= NOTES_COUNT) {
-                return;
-            }
-            const wasOn = this.#channelMasks[data1] !== 0;
-            this.#channelMasks[data1] |= chBit;
-            if (wasOn) {
-                return; // Already held on at least one channel
-            }
             const n = this.#notes[data1];
+            if (n.noteOn) {
+                return; // Already on
+            }
             this.#onNoteCountInTick++;
             n.noteOn = true;
-            n.velocity = Math.min(127, Math.max(0, data2));
+            n.velocity = data2;
             n.note = data1;
             n.onTick = this.#tick;
             n.onTime = this.#now();
             this.#lastNoteOnTick = this.#tick;
         }
         else if (ev.isNoteOff) {
-            if (data1 < 0 || data1 >= NOTES_COUNT) {
-                return;
-            }
-            this.#channelMasks[data1] &= ~chBit;
             const n = this.#notes[data1];
-            if (!n.noteOn || this.#channelMasks[data1] !== 0) {
-                return; // Already off or still held on another channel
+            if (!n.noteOn) {
+                return; // Already off
             }
             this.#offNoteCountInTick++;
             n.noteOn = false;
@@ -94,30 +83,11 @@ export class MidiRenderingStatus {
         else if (status === 176) { // Control Change
             switch (data1) {
                 case 64: // Damper pedal (sustain)
+                case 11: // Expression (mapped to damper for digital wind instruments)
                     this.#damperPedal = data2;
                     break;
                 case 66: // Sostenuto pedal
                     this.#sostenuto = data2;
-                    break;
-                case 121: // Reset All Controllers
-                    this.#damperPedal = 0;
-                    this.#sostenuto = 0;
-                    break;
-                case 120: // All Sound Off
-                case 123: // All Notes Off
-                    for (let i = 0; i < NOTES_COUNT; i++) {
-                        if ((this.#channelMasks[i] & chBit) !== 0) {
-                            this.#channelMasks[i] &= ~chBit;
-                            const n = this.#notes[i];
-                            if (n.noteOn && this.#channelMasks[i] === 0) {
-                                this.#offNoteCountInTick++;
-                                n.noteOn = false;
-                                n.offTick = this.#tick;
-                                n.offTime = this.#now();
-                                this.#lastNoteOffTick = this.#tick;
-                            }
-                        }
-                    }
                     break;
             }
         }
@@ -129,7 +99,6 @@ export class MidiRenderingStatus {
         for (let i = 0; i < NOTES_COUNT; i++) {
             this.#notes[i] = new MidiRenderingNoteStatus();
         }
-        this.#channelMasks.fill(0);
         this.#damperPedal = 0;
         this.#sostenuto = 0;
         this.#onNoteCountInTick = 0;

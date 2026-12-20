@@ -78,12 +78,7 @@ export class Controls {
     #currentTime = new TimeKeeper();
     #totalTime = new TimeKeeper();
     #cachedPercent = 0;
-    #lastSectionsKey = "";
     #wasPlayingBeforeDrag = false;
-    #isDragging = false;
-    #dragPointerId = null;
-    #dragStartX = 0;
-    #dragStartLeftPx = 0;
     constructor(deps) {
         this.#coordinator = deps.coordinator;
         this.#renderer = deps.renderer;
@@ -204,14 +199,16 @@ export class Controls {
             this.#coordinator.showOutputSelector();
             ev.stopPropagation();
         });
-        // Horizontal pointer scrubbing on the playback position handle.
-        const posEl = this.#position[0];
-        if (posEl) {
-            posEl.addEventListener('pointerdown', (ev) => this.onPositionPointerDown(ev));
-            posEl.addEventListener('pointermove', (ev) => this.onPositionPointerMove(ev));
-            posEl.addEventListener('pointerup', (ev) => this.onPositionPointerEnd(ev));
-            posEl.addEventListener('pointercancel', (ev) => this.onPositionPointerEnd(ev));
+        // Initialize drag-drop positioning when jQuery UI draggable is loaded.
+        if (typeof this.#position.draggable === 'function') {
+            this.#position.draggable({
+                addClasses: false,
+                axis: "x"
+            });
         }
+        this.#position.on('dragstart', (ev, ui) => this.positionDragStart(ev, ui));
+        this.#position.on('drag', (ev, ui) => this.positionDrag(ev, ui));
+        this.#position.on('dragstop', (ev, ui) => this.positionDragStop(ev, ui));
         this.#positionBar.on('mousedown', (ev) => this.directJump(ev));
     }
     removeClasses(control) {
@@ -236,20 +233,16 @@ export class Controls {
     }
     update() {
         this.updateTimestamp();
-        // Update section markers on the progress bar only when sections or total duration changed
+        // Update section markers on the progress bar
+        this.#sectionMarkersContainer.empty();
         const sections = this.#recorder.sections;
         const totalTime = this.#recorder.lastEventTimestamp;
-        const sectionsKey = totalTime > 0 ? `${totalTime}:${sections.join(',')}` : "";
-        if (sectionsKey !== this.#lastSectionsKey) {
-            this.#lastSectionsKey = sectionsKey;
-            this.#sectionMarkersContainer.empty();
-            if (totalTime > 0) {
-                for (const sectionTime of sections) {
-                    const percent = (sectionTime / totalTime) * 100;
-                    const marker = $('<div class="section-marker"></div>');
-                    marker.css('left', percent + '%');
-                    this.#sectionMarkersContainer.append(marker);
-                }
+        if (totalTime > 0) {
+            for (const sectionTime of sections) {
+                const percent = (sectionTime / totalTime) * 100;
+                const marker = $('<div class="section-marker"></div>');
+                marker.css('left', percent + '%');
+                this.#sectionMarkersContainer.append(marker);
             }
         }
         // Update control panel button states based on current settings
@@ -325,8 +318,8 @@ export class Controls {
         this.#cachedTimestamp = text;
         this.#timestamp.text(text);
     }
-    #setTimePercent(percent, force = false) {
-        if (force || this.#cachedPercent !== percent) {
+    #setTimePercent(percent) {
+        if (this.#cachedPercent !== percent) {
             this.#position.css('left', percent + '%');
             this.#cachedPercent = percent;
         }
@@ -356,85 +349,42 @@ export class Controls {
         }
         this.#setTimePercent(percent);
     }
-    onPositionPointerDown(ev) {
-        if (ev.button !== 0 || !this.#recorder.isAnythingRecorded || this.#recorder.isRecording) {
-            return;
-        }
-        const max = this.#positionOuter.innerWidth();
-        if (max === undefined || max <= 0) {
-            return;
-        }
-        ev.preventDefault();
-        ev.stopPropagation();
-        this.#isDragging = true;
-        this.#dragPointerId = ev.pointerId;
-        this.#dragStartX = ev.clientX;
-        this.#dragStartLeftPx = (this.#cachedPercent / 100) * max;
-        const posEl = this.#position[0];
-        if (posEl && typeof posEl.setPointerCapture === 'function') {
-            try {
-                posEl.setPointerCapture(ev.pointerId);
-            }
-            catch {
-                // Ignore synthetic events without an active pointer ID.
-            }
-        }
+    positionDragStart(_ev, _ui) {
+        console.log("Drag start");
         this.#wasPlayingBeforeDrag = false;
         if (this.#recorder.isPlaying) {
             this.#wasPlayingBeforeDrag = true;
             this.#coordinator.pause();
         }
     }
-    onPositionPointerMove(ev) {
-        if (!this.#isDragging || ev.pointerId !== this.#dragPointerId) {
-            return;
-        }
-        const max = this.#positionOuter.innerWidth();
-        if (max === undefined || max <= 0) {
-            return;
-        }
-        const clampedLeft = Math.max(0, Math.min(max, this.#dragStartLeftPx + (ev.clientX - this.#dragStartX)));
-        const ratio = clampedLeft / max;
-        this.#setTimePercent(ratio * 100);
-        // Defer MIDI CC replay until pointer release to avoid saturating MIDI ports at pointer rate.
-        this.#coordinator.moveToPercent(ratio, false);
-    }
-    onPositionPointerEnd(ev) {
-        if (!this.#isDragging || ev.pointerId !== this.#dragPointerId) {
-            return;
-        }
-        this.#isDragging = false;
-        this.#dragPointerId = null;
-        const posEl = this.#position[0];
-        if (posEl && typeof posEl.releasePointerCapture === 'function') {
-            try {
-                posEl.releasePointerCapture(ev.pointerId);
-            }
-            catch {
-                // Ignore if capture was already released.
-            }
+    positionDrag(_ev, ui) {
+        if (ui.position.left < 0) {
+            ui.position.left = 0;
         }
         const max = this.#positionOuter.innerWidth();
         if (max !== undefined && max > 0) {
-            const clampedLeft = Math.max(0, Math.min(max, this.#dragStartLeftPx + (ev.clientX - this.#dragStartX)));
-            const ratio = clampedLeft / max;
-            this.#coordinator.moveToPercent(ratio, true);
-            this.#setTimePercent(ratio * 100, true);
+            if (ui.position.left > max) {
+                ui.position.left = max;
+            }
+            this.#coordinator.moveToPercent(ui.position.left / max);
+        }
+    }
+    positionDragStop(_ev, ui) {
+        console.log("Drag stop: " + ui.position.left);
+        const max = this.#positionOuter.innerWidth();
+        if (max !== undefined && max > 0) {
+            this.#coordinator.moveToPercent(ui.position.left / max);
         }
         if (this.#wasPlayingBeforeDrag) {
-            this.#wasPlayingBeforeDrag = false;
             this.#coordinator.startPlayback();
         }
     }
     directJump(ev) {
-        if (!this.#recorder.isAnythingRecorded || this.#recorder.isRecording) {
-            return;
-        }
         const max = this.#positionBar.innerWidth();
         if (max === undefined || max <= 0) {
             return;
         }
-        const clickX = Math.max(0, Math.min(max, ev.offsetX));
+        const clickX = ev.offsetX;
         const sections = this.#recorder.sections;
         const totalTime = this.#recorder.lastEventTimestamp;
         if (totalTime > 0 && sections.length > 0) {
@@ -451,7 +401,7 @@ export class Controls {
             }
             if (closestSectionTime !== null && minDistance <= snapThreshold) {
                 console.log("Snapping to section at " + closestSectionTime);
-                this.#coordinator.moveToTime(closestSectionTime);
+                this.#coordinator.moveToTime(closestSectionTime - 10);
                 return;
             }
         }

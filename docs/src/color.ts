@@ -20,7 +20,7 @@ export function hsvToRgb(h: number, s: number, v: number): RGB {
     const p = v * (1 - s);
     const q = v * (1 - f * s);
     const t = v * (1 - (1 - f) * s);
-    switch (((i % 6) + 6) % 6) {
+    switch (i % 6) {
         case 0: r = v; g = t; b = p; break;
         case 1: r = q; g = v; b = p; break;
         case 2: r = p; g = v; b = t; break;
@@ -51,9 +51,8 @@ export function rgbToInt(rgb: RGB): number {
 }
 
 export function getBarColor(velocity: number): RGB {
-    const clampedVelocity = Math.max(0, Math.min(127, velocity));
     const MAX_H = 0.4;
-    const h = MAX_H - (MAX_H * clampedVelocity / 127);
+    const h = MAX_H - (MAX_H * velocity / 127);
     const s = 0.9;
     const l = 1;
     return hsvToRgb(h, s, l);

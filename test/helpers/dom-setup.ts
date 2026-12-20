@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import $ from 'jquery';
-import { vi } from 'vitest';
+import { vi, type Mock } from 'vitest';
+import type { PopboxFactory, PopboxInstance } from '../../src/dialogs.js';
 
 const indexHtmlPath = path.resolve(process.cwd(), 'src', 'index.html');
 const rawHtml = fs.readFileSync(indexHtmlPath, 'utf-8');
@@ -34,8 +35,6 @@ export interface MockCanvasContext {
     fillText: ReturnType<typeof vi.fn>;
     setLineDash: ReturnType<typeof vi.fn>;
     beginPath: ReturnType<typeof vi.fn>;
-    moveTo: ReturnType<typeof vi.fn>;
-    lineTo: ReturnType<typeof vi.fn>;
     rect: ReturnType<typeof vi.fn>;
     stroke: ReturnType<typeof vi.fn>;
 }
@@ -54,8 +53,6 @@ export function createMockCanvasContext(): MockCanvasContext {
         fillText: vi.fn(),
         setLineDash: vi.fn(),
         beginPath: vi.fn(),
-        moveTo: vi.fn(),
-        lineTo: vi.fn(),
         rect: vi.fn(),
         stroke: vi.fn(),
     };
@@ -73,4 +70,27 @@ export function installMockCanvasContexts(): Map<string, MockCanvasContext> {
         return ctx as unknown as CanvasRenderingContext2D;
     });
     return contexts;
+}
+
+export interface MockPopboxRecord extends PopboxInstance {
+    open: Mock<(tag: string) => void>;
+    clear: Mock<() => void>;
+    options: { blur: boolean; overlay: boolean };
+}
+
+export function createMockPopboxFactory(): {
+    factory: PopboxFactory;
+    instances: MockPopboxRecord[];
+} {
+    const instances: MockPopboxRecord[] = [];
+    const factory: PopboxFactory = (options) => {
+        const inst: MockPopboxRecord = {
+            options,
+            open: vi.fn<(tag: string) => void>(),
+            clear: vi.fn<() => void>(),
+        };
+        instances.push(inst);
+        return inst;
+    };
+    return { factory, instances };
 }
