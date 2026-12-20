@@ -6,8 +6,8 @@
 
 'use strict';
 
-export const MAX_FPS = 100;
-export const FPS_TO_MILLIS = Math.floor(1000 / MAX_FPS);
+export const REFERENCE_FRAME_MS = 1000 / 60;
+export const LOW_PERF_FRAME_MS = 1000 / 60;
 
 export const NOTES_COUNT = 128;
 
@@ -49,19 +49,28 @@ export function scaleValue(v: number, scale: number): number {
 
 export function readRuntimeConfig(search: string, devicePixelRatio: number): RuntimeConfig {
     const params = new URLSearchParams(search);
-    const lowPerfMode = parseInt("0" + params.get("lp"), 10) !== 0;
+    const lpParam = params.get("lp");
+    const lowPerfMode = lpParam !== null && lpParam !== "" && lpParam !== "0" && lpParam.toLowerCase() !== "false";
 
-    const scaleArg = parseFloat("0" + params.get("scale"));
-    const scale = scaleArg > 0 ? scaleArg : devicePixelRatio;
+    const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+    const scaleParam = params.get("scale");
+    const scaleArg = scaleParam !== null && scaleParam.trim() !== "" ? Number(scaleParam) : NaN;
+    const rawScale = Number.isFinite(scaleArg) && scaleArg > 0 ? scaleArg : safeDpr;
+    const scale = Math.min(4, Math.max(0.25, rawScale));
 
-    const playbackResolutionArg = parseInt("0" + params.get("pres"), 10);
-    const playbackResolutionMs = 1000 / (playbackResolutionArg > 0 ? playbackResolutionArg : lowPerfMode ? 60 : 120);
+    const presParam = params.get("pres");
+    const playbackResolutionArg = presParam !== null && presParam.trim() !== "" ? Number(presParam) : NaN;
+    const playbackResolutionMs = 1000 / (
+        Number.isFinite(playbackResolutionArg) && playbackResolutionArg > 0
+            ? playbackResolutionArg
+            : lowPerfMode ? 60 : 120
+    );
 
     return { lowPerfMode, scale, playbackResolutionMs };
 }
 
 export function getScrollSpeedPx(index: number, scale: number): number {
-    const speeds = [scaleValue(2, scale), scaleValue(4, scale), 0.25, 1];
+    const speeds = [Math.max(1, scaleValue(2, scale)), Math.max(1, scaleValue(4, scale)), 0.25, 1];
     return speeds[index]!;
 }
 

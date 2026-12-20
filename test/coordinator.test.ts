@@ -288,19 +288,21 @@ describe('Coordinator', () => {
         expect(alwaysRecorder.getEvents()[1]!.isNoteOff).toBe(true);
     });
 
-    it('blocks playback when no MIDI output device is selected and plays scaled by playSpeedFactor when selected', () => {
+    it('allows visual-only playback without MIDI output and plays scaled by playSpeedFactor when output is selected', () => {
         vi.useFakeTimers();
         recorder.setEvents([
             new MidiEvent(0, [0x90, 60, 100]),
             new MidiEvent(1000, [0x80, 60, 0]),
         ]);
 
-        // No output device -> cannot start playback
+        // No output device -> visual playback starts with a non-blocking toast
         coordinator.togglePlayback();
+        expect(recorder.isPlaying).toBe(true);
+        expect($('#status').text()).toBe('No MIDI output device selected (visual playback only)');
+        coordinator.stop();
         expect(recorder.isIdle).toBe(true);
-        expect($('#status').text()).toBe('No MIDI output device selected');
 
-        // Select output device -> playback works at 2x speed
+        // Select output device -> playback works at 2x speed and sends to MIDI output
         const mockSend = vi.fn();
         outputManager.setMidiOut({ name: 'Synth', send: mockSend } as unknown as WebMidi.MIDIOutput);
         mockSend.mockClear();
@@ -316,15 +318,12 @@ describe('Coordinator', () => {
         expect(mockSend).toHaveBeenCalledWith([0x80, 60, 0], 0);
         expect(controlsMock.updateTimestamp).toHaveBeenCalled();
 
-        // Even if MIDI output disconnects mid-playback, Space / togglePlayback can still pause,
-        // while unpausing stays blocked until an output device is selected again.
+        // Even if MIDI output disconnects mid-playback, pausing and resuming still work visually.
         outputManager.clearMidiOut();
         coordinator.togglePlayback();
         expect(recorder.isPausing).toBe(true);
         coordinator.togglePlayback();
-        expect(recorder.isPausing).toBe(true);
-        coordinator.pause();
-        expect(recorder.isPausing).toBe(true);
+        expect(recorder.isPlaying).toBe(true);
 
         coordinator.stop();
         expect(recorder.isIdle).toBe(true);
@@ -394,7 +393,7 @@ describe('Coordinator', () => {
         expect(coordinator.isAnimating).toBe(true);
         expect(rafCallbacks).toHaveLength(1);
 
-        // Next RAF frame (past FPS_TO_MILLIS) sees needsAnimation === false -> stops loop
+        // Next RAF frame sees needsAnimation === false -> stops loop
         rafCallbacks[0]!(1050);
         expect(coordinator.isAnimating).toBe(false);
 
@@ -418,12 +417,12 @@ describe('Coordinator', () => {
         coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'ArrowLeft', repeat: true, cancelable: true }));
         expect(adjustSpy).not.toHaveBeenCalled();
 
-        // Seek forward and trim via KeyX
+        // Seek forward and trim via KeyX (note 60 was held across the cut, so its orphaned NoteOff is dropped)
         coordinator.moveToTime(2000);
         confirmBoxMock.show.mockClear();
         coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'KeyX', cancelable: true }));
         expect(confirmBoxMock.show).toHaveBeenCalledWith('Trim recording before current position?', expect.any(Function));
-        expect(recorder.getEvents()).toHaveLength(1);
+        expect(recorder.getEvents()).toHaveLength(0);
     });
 
     it('opens metronome dialog when stopped and saves options + starts metronome on OK', () => {
@@ -443,5 +442,20 @@ describe('Coordinator', () => {
         vi.spyOn(metronome, 'isPlaying', 'get').mockReturnValue(true);
         coordinator.toggleMetronome();
         expect(stopSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks all global shortcuts while a modal <dialog> is open or focus is inside an input', () => {
+        const dialog = document.getElementById('save_as_box') as HTMLDialogElement;
+        dialog.setAttribute('open', '');
+
+        const initialSharp = coordinator.isSharpMode;
+        coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'Digit2', cancelable: true }));
+        coordinator.onKeyDown(new KeyboardEvent('keydown', { key: '?', cancelable: true }));
+        expect(coordinator.isSharpMode).toBe(initialSharp);
+        expect(coordinator.isHelpVisible).toBe(false);
+
+        dialog.removeAttribute('open');
+        coordinator.onKeyDown(new KeyboardEvent('keydown', { code: 'Digit2', cancelable: true }));
+        expect(coordinator.isSharpMode).toBe(!initialSharp);
     });
 });

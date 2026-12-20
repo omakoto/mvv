@@ -91,10 +91,12 @@ describe('app-wiring', () => {
             expect(recorder.setEvents).toHaveBeenCalledTimes(1);
             expect(coordinator.updateUi).toHaveBeenCalledTimes(1);
 
-            // Corrupt file reports status message without throwing
+            // Corrupt file reports status message without throwing and does NOT reset coordinator
             vi.spyOn(console, 'error').mockImplementation(() => {});
+            coordinator.reset.mockClear();
             const badFile = new File([new Uint8Array([1, 2, 3])], 'broken.mid');
             await loadMidiFile(badFile, coordinator, recorder);
+            expect(coordinator.reset).not.toHaveBeenCalled();
             expect($('#status').text()).toContain('Failed loading from broken.mid');
         });
     });
@@ -168,6 +170,23 @@ describe('app-wiring', () => {
             expect(coordinator.extendWakelock).toHaveBeenCalledTimes(1);
             vi.advanceTimersByTime(3000);
             expect($('body').css('cursor')).toBe('none');
+        });
+
+        it('bootstraps the src/mvv.ts entry point cleanly in jsdom', async () => {
+            const { installMockCanvasContexts } = await import('./helpers/dom-setup.js');
+            installMockCanvasContexts();
+            (navigator as any).requestMIDIAccess = vi.fn().mockResolvedValue({
+                inputs: new Map(),
+                outputs: new Map(),
+                onstatechange: null,
+            });
+            vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+
+            const mvv = await import('../src/mvv.js');
+            expect(mvv.coordinator).toBeDefined();
+            expect(mvv.recorder).toBeDefined();
+            expect(mvv.renderer).toBeDefined();
+            mvv.coordinator.stopAnimationLoop();
         });
     });
 });

@@ -5,11 +5,12 @@
  */
 'use strict';
 var _a;
-import { DEFAULT_PLAY_SPEED_INDEX, FPS_TO_MILLIS, ROLL_SCROLL_SPEED_COUNT, WAKE_LOCK_MILLIS, getCappedPlayIndex, getNextPlaySpeedIndex, getNextScrollSpeedIndex, getPlaySpeedFactor, getScrollSpeedPx, int, } from './config.js';
+import { DEFAULT_PLAY_SPEED_INDEX, LOW_PERF_FRAME_MS, REFERENCE_FRAME_MS, ROLL_SCROLL_SPEED_COUNT, WAKE_LOCK_MILLIS, getCappedPlayIndex, getNextPlaySpeedIndex, getNextScrollSpeedIndex, getPlaySpeedFactor, getScrollSpeedPx, int, } from './config.js';
 import { getNoteFullName, analyzeChord } from './chords.js';
 import { DEBUG, debug, info, toggleDebug } from './util.js';
 import { MetronomeOptions } from './metronome.js';
 import { RecorderState } from './recorder.js';
+import { isAnyModalOpen } from './dialogs.js';
 function createDefaultMetronomeOptions() {
     const opts = new MetronomeOptions();
     opts.bpm = 120;
@@ -31,6 +32,7 @@ export class Coordinator {
     #metronomeBox;
     #midiOutputBox;
     #scale;
+    #lowPerfMode;
     #storage;
     #now;
     #simulateZeroLengthNotes;
@@ -76,6 +78,7 @@ export class Coordinator {
         this.#metronomeBox = deps.metronomeBox;
         this.#midiOutputBox = deps.midiOutputBox;
         this.#scale = deps.scale ?? 1;
+        this.#lowPerfMode = deps.lowPerfMode ?? false;
         this.#storage = deps.storage !== undefined
             ? deps.storage
             : (typeof localStorage !== 'undefined' ? localStorage : null);
@@ -154,6 +157,14 @@ export class Coordinator {
     }
     onKeyDown(ev) {
         debug("onKeyDown", ev.timeStamp, ev.code, ev);
+        // Ignore all global shortcuts while a modal dialog is open or typing in form inputs.
+        if (isAnyModalOpen()) {
+            return;
+        }
+        const target = ev.target;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+            return;
+        }
         // Always allow '?' and 'Escape' to control the help screen.
         if (ev.key === '?') {
             if (ev.repeat)
@@ -480,12 +491,10 @@ export class Coordinator {
         }
         this.updateUi();
     }
-    #ensureOutputDevice() {
+    #notifyIfNoOutputDevice() {
         if (!this.#midiOutputManager.anyDeviceSelected) {
-            info("No MIDI output device selected");
-            return false;
+            info("No MIDI output device selected (visual playback only)");
         }
-        return true;
     }
     togglePlayback() {
         if (this.#recorder.isPlaying) {
@@ -493,25 +502,24 @@ export class Coordinator {
             this.updateUi();
             return;
         }
-        if (!this.#ensureOutputDevice()) {
-            return;
-        }
         if (this.#recorder.isPausing) {
+            this.#notifyIfNoOutputDevice();
             this.#recorder.unpause();
         }
         else if (this.#recorder.isIdle) {
             this.startPlayback();
+            return;
         }
         this.updateUi();
     }
     startPlayback() {
-        if (!this.#ensureOutputDevice()) {
-            return;
-        }
         if (this.#recorder.isIdle) {
-            this.#recorder.startPlaying();
+            if (this.#recorder.startPlaying()) {
+                this.#notifyIfNoOutputDevice();
+            }
         }
         else if (this.#recorder.isPausing) {
+            this.#notifyIfNoOutputDevice();
             this.#recorder.unpause();
         }
         this.updateUi();
@@ -521,9 +529,7 @@ export class Coordinator {
             this.#recorder.pause();
         }
         else if (this.#recorder.isPausing) {
-            if (!this.#ensureOutputDevice()) {
-                return;
-            }
+            this.#notifyIfNoOutputDevice();
             this.#recorder.unpause();
         }
         this.updateUi();
@@ -554,19 +560,19 @@ export class Coordinator {
         this.#recorder.moveToStart();
         this.updateUi();
     }
-    moveToPercent(percent) {
+    moveToPercent(percent, replayMidi = true) {
         if (this.#recorder.isRecording) {
             return;
         }
         const newTime = this.#recorder.lastEventTimestamp * percent;
-        this.moveToTime(newTime);
+        this.moveToTime(newTime, replayMidi);
     }
-    moveToTime(newTime) {
+    moveToTime(newTime, replayMidi = true) {
         if (this.#recorder.isRecording) {
             return;
         }
         const delta = newTime - this.#recorder.currentPlaybackTimestamp;
-        this.#recorder.adjustPlaybackPosition(delta);
+        this.#recorder.adjustPlaybackPosition(delta, replayMidi);
         this.updateUi();
     }
     toggleFullScreen() {
@@ -694,8 +700,8 @@ export class Coordinator {
             }
         }
     }
-    onDraw(time) {
-        this.#renderer.onDraw(time);
+    onDraw(time, dtMs = REFERENCE_FRAME_MS) {
+        this.#renderer.onDraw(time, dtMs);
         this.#midiRenderingStatus.afterDraw(time);
         this.#updateFps();
     }
@@ -770,6 +776,13 @@ export class Coordinator {
     get isAnimating() {
         return this.#animating;
     }
+    #hasRecentNoteHighlight(now) {
+        if (!this.isShowingNoteNames) {
+            return false;
+        }
+        const notes = this.#midiRenderingStatus.getPressedNotes();
+        return notes.some((n) => (now - n.onTime) <= 50);
+    }
     /**
      * Starts the main animation loop, synchronized with the browser's vsync cycle.
      */
@@ -782,34 +795,43 @@ export class Coordinator {
         this.#nextFpsMeasureSecond = this.#now() + 1000;
         this.#updateFps();
         let nextFlip = -1;
-        const loop = (time, forceRequest) => {
+        let lastDrawTime = -1;
+        const loop = (time) => {
             this.#frames++;
             let requestNext = false;
-            if (time < nextFlip) {
+            if (this.#lowPerfMode && nextFlip >= 0 && time < nextFlip) {
                 requestNext = true;
             }
             else {
-                nextFlip = time + FPS_TO_MILLIS;
+                if (this.#lowPerfMode) {
+                    nextFlip = nextFlip < 0 ? time + LOW_PERF_FRAME_MS : Math.max(time, nextFlip + LOW_PERF_FRAME_MS);
+                }
+                const dtMs = lastDrawTime < 0 ? REFERENCE_FRAME_MS : Math.min(100, Math.max(0, time - lastDrawTime));
+                lastDrawTime = time;
                 this.#flips++;
-                this.onDraw(time);
+                this.onDraw(time, dtMs);
                 this.#renderer.flip();
                 // Update note info every frame because SHORTEST_NOTE_LENGTH compensation
-                // can expire on a later draw tick; internal caching keeps steady frames cheap.
+                // and the 50ms recent-press highlight can expire on a later draw tick.
                 this.updateNoteInformation();
                 const needsAnimation = this.#renderer.needsAnimation() ||
-                    this.#recorder.isPlaying || this.#midiRenderingStatus.needsAnimation();
-                if (forceRequest || needsAnimation) {
+                    this.#recorder.isPlaying ||
+                    this.#midiRenderingStatus.needsAnimation() ||
+                    this.#hasRecentNoteHighlight(this.#now());
+                if (needsAnimation) {
                     requestNext = true;
                 }
             }
             if (requestNext) {
-                this.#animationFrameId = requestAnimationFrame((t) => loop(t, false));
+                this.#animationFrameId = requestAnimationFrame((t) => loop(t));
             }
             else {
                 this.stopAnimationLoop();
             }
         };
-        loop(this.#now(), true);
+        // Defer the first frame to RAF so simultaneous MIDI chord notes arriving in the same
+        // event turn share one tick and onset line.
+        this.#animationFrameId = requestAnimationFrame((t) => loop(t));
     }
     stopAnimationLoop() {
         if (this.#animating) {

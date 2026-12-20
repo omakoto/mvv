@@ -51,6 +51,7 @@ export const coordinator = new Coordinator({
     recorder,
     audioProcessor,
     scale: runtimeConfig.scale,
+    lowPerfMode: runtimeConfig.lowPerfMode,
 });
 
 // Wire cross-component callbacks now that all instances exist.
@@ -96,7 +97,7 @@ coordinator.setUiComponents({
 });
 
 initWebMidi(coordinator, midiOutputDeviceSelector);
-bindDomEvents({ coordinator, recorder, runtimeConfig });
+bindDomEvents({ coordinator, recorder, runtimeConfig, renderer });
 
 // Start the vsync-based animation loop.
 coordinator.startAnimationLoop();

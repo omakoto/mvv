@@ -200,8 +200,11 @@ export class Recorder {
     #startPlaying(pauseRightAway = false) {
         info("Playback started");
         this.#state = RecorderState.Playing;
-        this.#currentPlaybackTimestamp = 0;
-        this.#nextPlaybackIndex = 0;
+        // Preserve a seeked Idle position; only rewind when already at or past the end.
+        if (this.isAfterLast || this.#currentPlaybackTimestamp >= this.#lastEventTimestamp) {
+            this.#currentPlaybackTimestamp = 0;
+            this.#nextPlaybackIndex = 0;
+        }
         if (!pauseRightAway) {
             this.#startTimer();
         }
@@ -212,6 +215,7 @@ export class Recorder {
         info("Playback stopped");
         this.#state = RecorderState.Idle;
         this.#currentPlaybackTimestamp = 0;
+        this.#nextPlaybackIndex = 0;
         this.#callbacks.onResetMidi?.();
         this.#stopTimer();
         this.#callbacks.onStatusChanged?.(this.#state);
@@ -241,8 +245,10 @@ export class Recorder {
         }
         if (this.#events.length === 0) {
             this.#recordingStartTimestamp = ev.timestamp;
+            this.#lastEventTimestamp = 0;
         }
-        const ts = ev.timestamp - this.#recordingStartTimestamp;
+        // Enforce monotonic non-negative timestamps even when multiple MIDI ports skew slightly.
+        const ts = Math.max(this.#lastEventTimestamp, ev.timestamp - this.#recordingStartTimestamp);
         this.#events.push(ev.withTimestamp(ts));
         this.#lastEventTimestamp = ts;
         return true;
@@ -254,10 +260,46 @@ export class Recorder {
         this.adjustPlaybackPosition(-999999999);
     }
     /**
-     * Core seeking method for fast-forward, rewind, and scrubbing.
-     * Re-establishes the state of all MIDI controllers at the destination.
+     * Collects the effective chronological state of channel controllers/pitch-bend/pressure
+     * strictly before `upToTimestamp`, excluding polyphonic key pressure (0xAn).
      */
-    adjustPlaybackPosition(deltaMilliseconds) {
+    #collectControllerSnapshot(upToTimestamp) {
+        const events = new Map();
+        for (const ev of this.#events) {
+            if (ev.timestamp >= upToTimestamp) {
+                break;
+            }
+            const status = ev.status;
+            if (status < 0xB0 || status >= 0xF0) {
+                continue;
+            }
+            if (DEBUG) {
+                debug("Storing: ", ev.data0, ev.data1, ev.data2);
+            }
+            if (ev.isCC && ev.data1 === 121) {
+                // Reset All Controllers clears prior CCs, channel pressure, and pitch bend on this channel.
+                const ch = ev.channel;
+                for (const existingKey of Array.from(events.keys())) {
+                    const existingStatusByte = (existingKey >> 8) & 0xFF;
+                    const existingStatus = existingStatusByte & 0xF0;
+                    if ((existingStatusByte & 0x0F) === ch &&
+                        (existingStatus === 0xB0 || existingStatus === 0xD0 || existingStatus === 0xE0)) {
+                        events.delete(existingKey);
+                    }
+                }
+            }
+            const key = (ev.data0 << 8) | (ev.isCC ? ev.data1 : 0);
+            // Delete before set so Map iteration order reflects the latest timestamp.
+            events.delete(key);
+            events.set(key, ev);
+        }
+        return Array.from(events.values());
+    }
+    /**
+     * Core seeking method for fast-forward, rewind, and scrubbing.
+     * Re-establishes the state of all MIDI controllers at the destination when `replayMidi` is true.
+     */
+    adjustPlaybackPosition(deltaMilliseconds, replayMidi = true) {
         if (this.isRecording) {
             return;
         }
@@ -268,28 +310,14 @@ export class Recorder {
         const oldTimestamp = this.currentPlaybackTimestamp;
         let newTimestamp = oldTimestamp + deltaMilliseconds;
         newTimestamp = Math.max(0, Math.min(newTimestamp, this.#lastEventTimestamp));
-        this.#callbacks.onResetMidi?.();
-        // Replay the latest non-note MIDI voice messages (0xAn..0xEn) up to the target time.
-        // Key by (data0 << 8) | data1 for control changes (0xBn), or (data0 << 8) otherwise.
-        const events = new Map();
-        for (const ev of this.#events) {
-            if (ev.timestamp >= newTimestamp) {
-                break;
+        if (replayMidi) {
+            this.#callbacks.onResetMidi?.();
+            for (const ev of this.#collectControllerSnapshot(newTimestamp)) {
+                if (DEBUG) {
+                    debug("Replying: ", ev.data0, ev.data1, ev.data2);
+                }
+                this.#callbacks.onPlaybackMidiEvent?.(ev);
             }
-            if (ev.status < 0xA0 || ev.status >= 0xF0) {
-                continue;
-            }
-            if (DEBUG) {
-                debug("Storing: ", ev.data0, ev.data1, ev.data2);
-            }
-            const key = (ev.data0 << 8) | (ev.isCC ? ev.data1 : 0);
-            events.set(key, ev);
-        }
-        for (const ev of events.values()) {
-            if (DEBUG) {
-                debug("Replying: ", ev.data0, ev.data1, ev.data2);
-            }
-            this.#callbacks.onPlaybackMidiEvent?.(ev);
         }
         this.#nextPlaybackIndex = 0;
         this.#moveUpToTimestamp(newTimestamp, null);
@@ -348,7 +376,7 @@ export class Recorder {
         // Sort by timestamp and track rounded integer milliseconds to avoid cumulative
         // float truncation drift or negative deltas from multi-device timestamps.
         const sorted = [...this.#events].sort((a, b) => a.timestamp - b.timestamp);
-        let prevMs = Math.max(0, Math.round(sorted[0].timestamp));
+        let prevMs = 0;
         sorted.forEach((ev) => {
             debug(ev.timestamp, ev.getDataAsArray());
             const targetMs = Math.max(prevMs, Math.round(ev.timestamp));
@@ -371,16 +399,17 @@ export class Recorder {
     setEvents(events) {
         this.stopPlaying();
         this.stopRecording();
-        this.#events = events;
+        // Ensure monotonic order even when callers pass unsorted multi-device events.
+        this.#events = [...events].sort((a, b) => a.timestamp - b.timestamp);
         this.#isDirty = false;
-        if (events.length === 0) {
+        if (this.#events.length === 0) {
             info("File contains no events.");
             this.#lastEventTimestamp = 0;
             this.#sections = [];
             return;
         }
-        const lastEvent = events[events.length - 1];
-        this.#lastEventTimestamp = lastEvent.timestamp;
+        const lastEvent = this.#events[this.#events.length - 1];
+        this.#lastEventTimestamp = Math.max(0, lastEvent.timestamp);
         this.#detectSections();
         const message = "Load completed: " + int(lastEvent.timestamp / 1000) + " seconds, " + events.length + " events";
         info(message);
@@ -403,6 +432,7 @@ export class Recorder {
             return;
         }
         for (const ev of this.#events) {
+            const key = (ev.channel << 7) | ev.data1;
             if (ev.isNoteOn) {
                 if (notesOn.size === 0) {
                     const silenceDuration = ev.timestamp - lastNoteOffTime;
@@ -410,10 +440,10 @@ export class Recorder {
                         this.#sections.push(ev.timestamp);
                     }
                 }
-                notesOn.add(ev.data1);
+                notesOn.add(key);
             }
             else if (ev.isNoteOff) {
-                notesOn.delete(ev.data1);
+                notesOn.delete(key);
                 if (notesOn.size === 0) {
                     lastNoteOffTime = ev.timestamp;
                 }
@@ -473,12 +503,48 @@ export class Recorder {
         }
         const trimTimestamp = this.#currentPlaybackTimestamp;
         const firstEventIndex = this.#events.findIndex(ev => ev.timestamp >= trimTimestamp);
-        if (firstEventIndex <= 0) {
+        const trimCount = firstEventIndex === -1 ? this.#events.length : firstEventIndex;
+        if (trimCount <= 0) {
             info("Nothing to trim before the current position.");
             return;
         }
-        const trimmedEvents = this.#events.splice(0, firstEventIndex);
+        // Snapshot active controller state prior to the cut before removing trimmed events.
+        const controllerSnapshot = this.#collectControllerSnapshot(trimTimestamp)
+            .map(ev => ev.withTimestamp(0));
+        const trimmedEvents = this.#events.splice(0, trimCount);
         info(`Trimmed ${trimmedEvents.length} events.`);
+        if (this.#events.length === 0) {
+            this.#lastEventTimestamp = 0;
+            this.#sections = [];
+            this.#isDirty = true;
+            this.moveToStart();
+            return;
+        }
+        // Drop orphaned NoteOffs for notes that were already held across the cut boundary.
+        const heldAcrossCut = new Set();
+        for (const ev of trimmedEvents) {
+            const key = (ev.channel << 7) | ev.data1;
+            if (ev.isNoteOn) {
+                heldAcrossCut.add(key);
+            }
+            else if (ev.isNoteOff) {
+                heldAcrossCut.delete(key);
+            }
+        }
+        if (heldAcrossCut.size > 0) {
+            this.#events = this.#events.filter((ev) => {
+                const key = (ev.channel << 7) | ev.data1;
+                if (ev.isNoteOn) {
+                    heldAcrossCut.delete(key);
+                    return true;
+                }
+                if (ev.isNoteOff && heldAcrossCut.has(key)) {
+                    heldAcrossCut.delete(key);
+                    return false;
+                }
+                return true;
+            });
+        }
         if (this.#events.length === 0) {
             this.#lastEventTimestamp = 0;
             this.#sections = [];
@@ -490,7 +556,10 @@ export class Recorder {
         for (const event of this.#events) {
             event.shiftTime(-offset);
         }
-        this.#lastEventTimestamp -= offset;
+        if (controllerSnapshot.length > 0) {
+            this.#events = [...controllerSnapshot, ...this.#events];
+        }
+        this.#lastEventTimestamp = this.#events[this.#events.length - 1].timestamp;
         this.#isDirty = true;
         this.#detectSections();
         this.moveToStart();

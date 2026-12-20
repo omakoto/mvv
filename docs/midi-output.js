@@ -22,24 +22,48 @@ export class MidiOutputManager {
     get anyDeviceSelected() {
         return this.#device !== null;
     }
+    #safeSend(data, timeStamp) {
+        if (!this.#device) {
+            return false;
+        }
+        try {
+            this.#device.send(data, timeStamp);
+            return true;
+        }
+        catch (err) {
+            console.warn("MIDI output send failed; clearing disconnected device:", err);
+            this.#device = null;
+            return false;
+        }
+    }
     reset() {
         if (!this.#device) {
             return;
         }
         if (this.#device.clear) {
-            this.#device.clear(); // Chrome doesn't support it yet.
+            try {
+                this.#device.clear(); // Chrome doesn't support it yet.
+            }
+            catch {
+                // Ignore clear errors on disconnecting ports.
+            }
         }
         for (let i = 0; i <= 15; i++) {
-            this.#device.send([176 + i, 123, 0], 0); // All notes off
-            this.#device.send([176 + i, 121, 0], 0); // Reset all controllers
+            // Non-destructive per-channel reset (avoid 0xFF System Reset which cold-boots hardware synths).
+            if (!this.#safeSend([0xB0 + i, 123, 0], 0))
+                return; // All notes off
+            if (!this.#safeSend([0xB0 + i, 121, 0], 0))
+                return; // Reset all controllers
+            if (!this.#safeSend([0xB0 + i, 64, 0], 0))
+                return; // Damper pedal off
+            if (!this.#safeSend([0xB0 + i, 66, 0], 0))
+                return; // Sostenuto pedal off
+            if (!this.#safeSend([0xE0 + i, 0, 64], 0))
+                return; // Pitch bend center (8192)
         }
-        this.#device.send([255], 0); // System reset
     }
     sendEvent(data, timeStamp) {
-        if (!this.#device) {
-            return;
-        }
-        this.#device.send(data, timeStamp);
+        this.#safeSend(data, timeStamp);
     }
 }
 export class MidiOutputDeviceSelector {

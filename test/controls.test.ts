@@ -207,7 +207,7 @@ describe('Controls', () => {
         // Click at x=108 (8px away from section at 100px, within 16px snap threshold)
         const nearEv = $.Event('mousedown', { offsetX: 108 });
         $('#position_bar').trigger(nearEv);
-        expect(coordinator.moveToTime).toHaveBeenCalledWith(4990);
+        expect(coordinator.moveToTime).toHaveBeenCalledWith(5000);
 
         // Click at x=40 (60px away from section -> proportional jump to 40/200 = 0.2)
         const farEv = $.Event('mousedown', { offsetX: 40 });
@@ -215,34 +215,49 @@ describe('Controls', () => {
         expect(coordinator.moveToPercent).toHaveBeenCalledWith(0.2);
     });
 
-    it('pauses on dragstart while playing, clamps drag position, and resumes on dragstop', () => {
+    it('pauses on pointerdown while playing, clamps pointermove position, and resumes on pointerup', () => {
+        recorder.isAnythingRecorded = true;
         recorder.isPlaying = true;
-        vi.spyOn($.fn, 'innerWidth').mockReturnValue(200);
+        recorder.lastEventTimestamp = 10_000;
+        recorder.currentPlaybackTimestamp = 2500; // 25% -> 50px on 200px bar
+        controls.update();
 
-        $('#position').trigger('dragstart', { position: { left: 50 } });
+        vi.spyOn($.fn, 'innerWidth').mockReturnValue(200);
+        const posEl = document.getElementById('position')!;
+
+        const makePointerEvent = (type: string, clientX: number): Event => {
+            const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX });
+            Object.defineProperty(ev, 'pointerId', { value: 1 });
+            return ev;
+        };
+
+        posEl.dispatchEvent(makePointerEvent('pointerdown', 50));
         expect(coordinator.pause).toHaveBeenCalledTimes(1);
 
-        const negativeUi = { position: { left: -20 } };
-        $('#position').trigger('drag', negativeUi);
-        expect(negativeUi.position.left).toBe(0);
-        expect(coordinator.moveToPercent).toHaveBeenCalledWith(0);
+        // Dragging past left edge clamps to 0
+        posEl.dispatchEvent(makePointerEvent('pointermove', -20));
+        expect(coordinator.moveToPercent).toHaveBeenCalledWith(0, false);
 
-        const overflowUi = { position: { left: 260 } };
-        $('#position').trigger('drag', overflowUi);
-        expect(overflowUi.position.left).toBe(200);
-        expect(coordinator.moveToPercent).toHaveBeenCalledWith(1);
+        // Dragging past right edge clamps to 1
+        posEl.dispatchEvent(makePointerEvent('pointermove', 300));
+        expect(coordinator.moveToPercent).toHaveBeenCalledWith(1, false);
 
-        $('#position').trigger('dragstop', { position: { left: 100 } });
-        expect(coordinator.moveToPercent).toHaveBeenCalledWith(0.5);
+        // Releasing at +50px from start (50 + 50 = 100px = 50%) replays MIDI and resumes playback
+        posEl.dispatchEvent(makePointerEvent('pointerup', 100));
+        expect(coordinator.moveToPercent).toHaveBeenCalledWith(0.5, true);
+        expect(posEl.style.left).toBe('50%');
         expect(coordinator.startPlayback).toHaveBeenCalledTimes(1);
     });
 
-    it('ignores directJump and drag when progress bar width is zero to avoid NaN', () => {
+    it('ignores directJump and pointer drag when progress bar width is zero to avoid NaN', () => {
+        recorder.isAnythingRecorded = true;
         vi.spyOn($.fn, 'innerWidth').mockReturnValue(0);
+        const posEl = document.getElementById('position')!;
 
         $('#position_bar').trigger($.Event('mousedown', { offsetX: 0 }));
-        $('#position').trigger('drag', { position: { left: 0 } });
-        $('#position').trigger('dragstop', { position: { left: 0 } });
+        const downEv = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 0 });
+        Object.defineProperty(downEv, 'pointerId', { value: 1 });
+        posEl.dispatchEvent(downEv);
 
         expect(coordinator.moveToPercent).not.toHaveBeenCalled();
         expect(coordinator.moveToTime).not.toHaveBeenCalled();

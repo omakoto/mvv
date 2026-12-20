@@ -79,7 +79,10 @@ export class MidiEvent {
         return new MidiEvent(this.#timestamp, dataCopy, this.#device);
     }
     withTimestamp(timestamp) {
-        return new MidiEvent(timestamp, this.#data, this.#device);
+        const dataCopy = Array.isArray(this.#data)
+            ? [...this.#data]
+            : new Uint8Array(this.#data);
+        return new MidiEvent(timestamp, dataCopy, this.#device);
     }
     get timestamp() {
         return this.#timestamp;
@@ -315,6 +318,9 @@ export class BytesReader {
     getPos() {
         return this.#pos;
     }
+    getLength() {
+        return this.#buffer.length;
+    }
     readVar() {
         let value = 0;
         for (let count = 0; count < 4; count++) {
@@ -327,6 +333,9 @@ export class BytesReader {
         throw new Error("Variable-length quantity exceeds 4 bytes");
     }
     skip(nbytes) {
+        if (nbytes < 0 || this.#pos + nbytes > this.#buffer.length) {
+            throw new Error(`Skip out of bounds: pos=${this.#pos}, nbytes=${nbytes}, length=${this.#buffer.length}`);
+        }
         this.#pos += nbytes;
     }
     startOver() {
@@ -425,12 +434,13 @@ export class SmfReader {
     }
     #cleanEvents() {
         this.#events.sort((a, b) => a.timestamp - b.timestamp);
-        // Find the first Note On event to use as the timing anchor
-        const firstNoteOn = this.#events.find(ev => ev.isNoteOn);
-        if (!firstNoteOn || firstNoteOn.timestamp === 0) {
+        const isInitialHeaderReset = (ev) => ev.timestamp === 0 && ev.isCC && (ev.data1 === 123 || ev.data1 === 121 || ev.data1 === 7);
+        // Trim leading silence using the earliest meaningful event (preserving pre-note pedal/CC automation).
+        const firstMeaningful = this.#events.find(ev => !isInitialHeaderReset(ev));
+        if (!firstMeaningful || firstMeaningful.timestamp === 0) {
             return;
         }
-        const shiftTime = firstNoteOn.timestamp;
+        const shiftTime = firstMeaningful.timestamp;
         for (const ev of this.#events) {
             ev.shiftTime(-shiftTime);
         }
@@ -450,16 +460,20 @@ export class SmfReader {
         this.#ensureU32(6); // Header length must be 6
         const rd = this.#reader;
         const type = rd.readU16();
-        if (type > 2) {
+        if (type > 1) {
             throw new Error(`Invalid file format: ${type}`);
         }
         const numTracks = rd.readU16();
         const ticksPerBeat = rd.readU16();
+        if (ticksPerBeat === 0) {
+            throw new Error("Invalid ticksPerBeat: 0");
+        }
         if (ticksPerBeat >= 0x8000) {
             throw new Error("SMPTE time format not supported");
         }
         debug("MIDI Type:", type, "numTracks:", numTracks, "ticksPerBeat:", ticksPerBeat);
         const tc = new TickConverter(ticksPerBeat);
+        const rawEvents = [];
         for (let track = 0; track < numTracks; track++) {
             debug("Current tick converter status:", tc);
             this.#ensureU32(0x4d54726b); // Track "MTrk" header
@@ -467,14 +481,18 @@ export class SmfReader {
             debug("Track #", track + 1, "len", trackLen);
             const trackStart = rd.getPos();
             const trackEnd = trackStart + trackLen;
+            if (trackEnd > rd.getLength()) {
+                throw new Error(`Track #${track + 1} length (${trackLen}) exceeds file size`);
+            }
             let lastStatus = 0;
             let tick = 0;
             while (rd.getPos() < trackEnd) {
                 const delta = rd.readVar();
                 let status = rd.readU8();
                 tick += delta;
-                // META message?
+                // META message (clears running status per SMF 1.0 spec)
                 if (status === 0xFF) {
+                    lastStatus = 0;
                     const metaType = rd.readU8();
                     const len = rd.readVar();
                     if (metaType === 0x2F) {
@@ -494,14 +512,18 @@ export class SmfReader {
                     rd.skip(len);
                     continue;
                 }
-                // SysEx message?
+                // SysEx message (clears running status per SMF 1.0 spec)
                 if (status === 0xF0 || status === 0xF7) {
+                    lastStatus = 0;
                     const len = rd.readVar();
                     rd.skip(len);
                     continue;
                 }
-                // Other system common / realtime messages do not affect channel running status.
+                // System Common (0xF1..0xF7) cancels running status; System Real-Time (0xF8..0xFE) preserves it.
                 if (status >= 0xF0) {
+                    if (status < 0xF8) {
+                        lastStatus = 0;
+                    }
                     if (status === 0xF1 || status === 0xF3) {
                         rd.skip(1);
                     }
@@ -513,11 +535,11 @@ export class SmfReader {
                 // Running status or standard channel voice message
                 let data1;
                 if (status >= 0x80) {
-                    data1 = rd.readU8();
+                    data1 = rd.readU8() & 0x7F;
                 }
                 else {
                     // Running status: the status byte is omitted, and the byte read is actually data1
-                    data1 = status;
+                    data1 = status & 0x7F;
                     status = lastStatus;
                     if (status === 0) {
                         throw new Error("Invalid running status: no previous status byte set.");
@@ -531,7 +553,7 @@ export class SmfReader {
                 }
                 // Channel Pressure (0xD0) is a 2-byte MIDI message ([status, pressure]).
                 if (statusType === 0xD0) {
-                    this.#events.push(new MidiEvent(tc.getTime(tick), [status, data1]));
+                    rawEvents.push({ tick, data: [status, data1] });
                     continue;
                 }
                 let data2 = 0;
@@ -541,16 +563,22 @@ export class SmfReader {
                     case 0xA0: // polyphonic key pressure
                     case 0xB0: // control change
                     case 0xE0: // pitch bend
-                        data2 = rd.readU8();
+                        data2 = rd.readU8() & 0x7F;
                         break;
                 }
-                const ev = new MidiEvent(tc.getTime(tick), [status, data1, data2]);
-                this.#events.push(ev);
+                rawEvents.push({ tick, data: [status, data1, data2] });
             }
             const bytesRead = rd.getPos() - trackStart;
+            if (bytesRead > trackLen) {
+                throw new Error(`Track #${track + 1} overshot declared length (${bytesRead} > ${trackLen})`);
+            }
             if (bytesRead < trackLen) {
                 rd.skip(trackLen - bytesRead);
             }
+        }
+        // Pass 2: convert ticks to milliseconds after all tracks' tempo maps have been collected.
+        for (const raw of rawEvents) {
+            this.#events.push(new MidiEvent(tc.getTime(raw.tick), raw.data));
         }
         debug("Done parsing MIDI file.");
     }
@@ -590,21 +618,24 @@ export class SmfWriter {
     }
     #writeResetData() {
         const w = this.#writer;
-        // All Notes Off
-        w.writeVar(0);
-        w.writeU8(0xB0);
-        w.writeU8(123);
-        w.writeU8(0);
-        // Reset All Controllers
-        w.writeVar(0);
-        w.writeU8(0xB0);
-        w.writeU8(121);
-        w.writeU8(0);
-        // Set Channel Volume
-        w.writeVar(0);
-        w.writeU8(0xB0);
-        w.writeU8(7);
-        w.writeU8(127);
+        for (let ch = 0; ch <= 15; ch++) {
+            const ccStatus = 0xB0 | ch;
+            // All Notes Off
+            w.writeVar(0);
+            w.writeU8(ccStatus);
+            w.writeU8(123);
+            w.writeU8(0);
+            // Reset All Controllers
+            w.writeVar(0);
+            w.writeU8(ccStatus);
+            w.writeU8(121);
+            w.writeU8(0);
+            // Set Channel Volume
+            w.writeVar(0);
+            w.writeU8(ccStatus);
+            w.writeU8(7);
+            w.writeU8(127);
+        }
     }
     close() {
         if (this.#closed) {
@@ -647,7 +678,7 @@ export function downloadMidi(blob, filename = "unnamed.mid") {
     document.body.appendChild(element);
     element.click();
     document.body.removeChild(element);
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 /**
  * Loads and parses a Standard MIDI File from a Blob/File.

@@ -48,10 +48,17 @@ describe('config', () => {
             expect(cfg.playbackResolutionMs).toBeCloseTo(1000 / 120);
         });
 
-        it('respects positive scale override and falls back on non-positive scale', () => {
+        it('respects positive scale override, clamps extreme values, and handles lp=true/false and bad dpr', () => {
             expect(readRuntimeConfig('?scale=2.5', 1).scale).toBe(2.5);
             expect(readRuntimeConfig('?scale=0', 2).scale).toBe(2);
             expect(readRuntimeConfig('?scale=-1', 2).scale).toBe(2);
+            expect(readRuntimeConfig('?scale=50', 1).scale).toBe(4);
+            expect(readRuntimeConfig('?scale=0.05', 1).scale).toBe(0.25);
+            expect(readRuntimeConfig('', 0).scale).toBe(1);
+            expect(readRuntimeConfig('', Number.NaN).scale).toBe(1);
+            expect(readRuntimeConfig('?lp=true', 1).lowPerfMode).toBe(true);
+            expect(readRuntimeConfig('?lp=-1', 1).lowPerfMode).toBe(true);
+            expect(readRuntimeConfig('?lp=false', 1).lowPerfMode).toBe(false);
         });
 
         it('respects positive pres override even in low-perf mode', () => {
